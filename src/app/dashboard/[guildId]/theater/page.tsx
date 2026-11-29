@@ -305,6 +305,16 @@ export default function TheaterPage() {
         return;
       }
 
+      // Check Netlify serverless payload ceiling (6MB)
+      if (selectedFile.size > 5.5 * 1024 * 1024) {
+        addToast(
+          "error",
+          `File size (${formatBytes(String(selectedFile.size))}) exceeds Netlify serverless limit (5.5 MB). For movies, please switch to the "Paste Direct / Cloud Link" tab to stream directly from Google Drive, Dropbox, Archive.org, or any direct link!`
+        );
+        setUploadTab("link");
+        return;
+      }
+
       setIsUploading(true);
       setUploadProgress(20);
 
@@ -338,7 +348,7 @@ export default function TheaterPage() {
           handlePlayMovieInTheater(data.movie);
         }
       } catch (err: any) {
-        addToast("error", err.message || "Upload failed");
+        addToast("error", err.message || "Upload failed. If the file is large, please use the Cloud Link tab.");
       } finally {
         setIsUploading(false);
         setUploadProgress(0);
@@ -818,6 +828,17 @@ export default function TheaterPage() {
             <div className="flex rounded-lg bg-zinc-900 p-1 border border-zinc-800">
               <button
                 type="button"
+                onClick={() => setUploadTab("link")}
+                className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition ${
+                  uploadTab === "link"
+                    ? "bg-red-600/20 text-red-300 border border-red-500/30 shadow-sm"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                Paste Direct / Cloud Link (Recommended for Movies)
+              </button>
+              <button
+                type="button"
                 onClick={() => setUploadTab("upload")}
                 className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition ${
                   uploadTab === "upload"
@@ -825,18 +846,7 @@ export default function TheaterPage() {
                     : "text-zinc-400 hover:text-zinc-200"
                 }`}
               >
-                Upload Video File
-              </button>
-              <button
-                type="button"
-                onClick={() => setUploadTab("link")}
-                className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition ${
-                  uploadTab === "link"
-                    ? "bg-zinc-800 text-zinc-100 shadow-sm"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                Paste Direct / Cloud Link
+                Upload Small Clip (&lt; 5MB)
               </button>
             </div>
 
@@ -844,7 +854,7 @@ export default function TheaterPage() {
               {uploadTab === "upload" ? (
                 <div>
                   <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                    Video File (MP4, MKV, WebM, MOV)
+                    Small Video Clip (&lt; 5MB due to serverless HTTP limits)
                   </label>
                   <input
                     ref={fileInputRef}
@@ -873,27 +883,37 @@ export default function TheaterPage() {
                       </div>
                     ) : (
                       <div>
-                        <p className="text-xs font-medium text-zinc-300">Click to choose movie file from computer</p>
-                        <p className="text-[11px] text-zinc-500 mt-1">MP4, MKV, WebM in original 1080p/4K resolution</p>
+                        <p className="text-xs font-medium text-zinc-300">Click to choose video file</p>
+                        <p className="text-[11px] text-amber-400/90 mt-1">⚠️ Netlify has a 6MB upload cap. For full movies (1GB+), use the Cloud Link tab!</p>
                       </div>
                     )}
                   </div>
                 </div>
               ) : (
-                <div>
-                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                    Direct Video Stream / Cloud URL
-                  </label>
-                  <input
-                    type="url"
-                    value={importUrl}
-                    onChange={(e) => setImportUrl(e.target.value)}
-                    placeholder="https://.../movie.mp4 or direct stream link"
-                    className="w-full bg-zinc-800/60 border border-zinc-700/80 rounded-xl px-3.5 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-red-500"
-                  />
-                  <p className="text-[11px] text-zinc-500 mt-1">
-                    Supports direct MP4 links, Google Drive direct stream links, and HLS m3u8 streams.
-                  </p>
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                      Direct Video Stream / Cloud Link (Uncapped File Size)
+                    </label>
+                    <input
+                      type="url"
+                      value={importUrl}
+                      onChange={(e) => setImportUrl(e.target.value)}
+                      placeholder="https://.../movie.mp4 or Google Drive / Dropbox link"
+                      className="w-full bg-zinc-800/60 border border-zinc-700/80 rounded-xl px-3.5 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-red-500"
+                    />
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-purple-500/10 border border-purple-500/20 text-xs text-purple-300 space-y-1">
+                    <p className="font-semibold flex items-center gap-1.5">
+                      💡 How to stream full movies without limits:
+                    </p>
+                    <ul className="text-[11px] text-zinc-400 space-y-0.5 list-disc pl-4">
+                      <li>Upload your movie to Google Drive, Dropbox, Mega, or Archive.org</li>
+                      <li>Copy the public share link and paste it here</li>
+                      <li>Streams to Discord Voice Channel in 100% original quality (1080p/4K) with no upload wait!</li>
+                    </ul>
+                  </div>
                 </div>
               )}
 
