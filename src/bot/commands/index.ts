@@ -40,6 +40,7 @@ import {
   parseMassRoleInput,
   executeMassRoleCreation,
   MassRoleBatchResult,
+  extractEmbedMentionsToContent,
 } from "@/lib/discord";
 
 export const SLASH_COMMANDS_DATA = [
@@ -1215,7 +1216,11 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
       });
     }
 
-    const sent = await targetChannel.send({ embeds: [embed] });
+    const sent = await targetChannel.send({
+      content: extractEmbedMentionsToContent({ title, description }),
+      embeds: [embed],
+      allowedMentions: { parse: ["everyone", "roles", "users"] },
+    });
     return interaction.reply({
       content: `✅ Embed published to <#${targetChannel.id}>! (Message ID: \`${sent.id}\`)`,
       ephemeral: true,

@@ -1346,6 +1346,36 @@ var DISCORD_PERMISSIONS = {
   MANAGE_MESSAGES: BigInt(8192)
 };
 var REQUIRED_BOT_PERMISSIONS = DISCORD_PERMISSIONS.VIEW_CHANNEL | DISCORD_PERMISSIONS.SEND_MESSAGES | DISCORD_PERMISSIONS.EMBED_LINKS | DISCORD_PERMISSIONS.ATTACH_FILES | DISCORD_PERMISSIONS.READ_MESSAGE_HISTORY | DISCORD_PERMISSIONS.ADD_REACTIONS | DISCORD_PERMISSIONS.MANAGE_ROLES | DISCORD_PERMISSIONS.MANAGE_MESSAGES;
+function extractEmbedMentionsToContent(embedData, existingContent) {
+  const parts = [];
+  if (typeof embedData.title === "string") parts.push(embedData.title);
+  if (typeof embedData.description === "string") parts.push(embedData.description);
+  if (Array.isArray(embedData.fields)) {
+    for (const f of embedData.fields) {
+      if (f && typeof f === "object") {
+        const field = f;
+        if (typeof field.name === "string") parts.push(field.name);
+        if (typeof field.value === "string") parts.push(field.value);
+      }
+    }
+  }
+  const combined = parts.join(" ");
+  const foundMentions = /* @__PURE__ */ new Set();
+  if (/@everyone\b/.test(combined)) foundMentions.add("@everyone");
+  if (/@here\b/.test(combined)) foundMentions.add("@here");
+  const roleMatches = combined.match(/<@&\d+>/g);
+  if (roleMatches) {
+    for (const r of roleMatches) foundMentions.add(r);
+  }
+  const baseContent = existingContent?.trim() || "";
+  const missingMentions = Array.from(foundMentions).filter((m) => !baseContent.includes(m));
+  if (missingMentions.length === 0) {
+    return baseContent || void 0;
+  }
+  const prefix = missingMentions.join(" ");
+  return baseContent ? `${prefix}
+${baseContent}` : prefix;
+}
 var DISCORD_ACTIVITIES = {
   WATCH_TOGETHER: {
     id: "880218394199220274",
@@ -2547,7 +2577,11 @@ Author Dismiss Button: **${deleteBtn ? "Enabled \u{1F5D1}\uFE0F" : "Disabled"}**
         ephemeral: true
       });
     }
-    const sent = await targetChannel.send({ embeds: [embed] });
+    const sent = await targetChannel.send({
+      content: extractEmbedMentionsToContent({ title, description }),
+      embeds: [embed],
+      allowedMentions: { parse: ["everyone", "roles", "users"] }
+    });
     return interaction.reply({
       content: `\u2705 Embed published to <#${targetChannel.id}>! (Message ID: \`${sent.id}\`)`,
       ephemeral: true

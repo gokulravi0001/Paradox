@@ -327,6 +327,48 @@ export async function fetchBotMember(
 }
 
 /**
+ * Discord never triggers notification pings for @everyone, @here, or <@&roleId>
+ * when they only appear inside an embed. Extract them into top-level message
+ * content if not already present so Discord actually sends the ping.
+ */
+export function extractEmbedMentionsToContent(
+  embedData: Record<string, unknown>,
+  existingContent?: string
+): string | undefined {
+  const parts: string[] = [];
+  if (typeof embedData.title === "string") parts.push(embedData.title);
+  if (typeof embedData.description === "string") parts.push(embedData.description);
+  if (Array.isArray(embedData.fields)) {
+    for (const f of embedData.fields) {
+      if (f && typeof f === "object") {
+        const field = f as Record<string, unknown>;
+        if (typeof field.name === "string") parts.push(field.name);
+        if (typeof field.value === "string") parts.push(field.value);
+      }
+    }
+  }
+
+  const combined = parts.join(" ");
+  const foundMentions = new Set<string>();
+
+  if (/@everyone\b/.test(combined)) foundMentions.add("@everyone");
+  if (/@here\b/.test(combined)) foundMentions.add("@here");
+  const roleMatches = combined.match(/<@&\d+>/g);
+  if (roleMatches) {
+    for (const r of roleMatches) foundMentions.add(r);
+  }
+
+  const baseContent = existingContent?.trim() || "";
+  const missingMentions = Array.from(foundMentions).filter((m) => !baseContent.includes(m));
+
+  if (missingMentions.length === 0) {
+    return baseContent || undefined;
+  }
+
+  const prefix = missingMentions.join(" ");
+  return baseContent ? `${prefix}\n${baseContent}` : prefix;
+}
+/**
  * Publish embed message to Discord channel
  */
 export async function publishDiscordEmbed(
@@ -339,6 +381,8 @@ export async function publishDiscordEmbed(
     return { success: false, error: "Bot token not configured or invalid." };
   }
 
+  const finalContent = extractEmbedMentionsToContent(embedData, content);
+
   try {
     const response = await fetch(`${DISCORD_API_ENDPOINT}/channels/${channelId}/messages`, {
       method: "POST",
@@ -347,8 +391,11 @@ export async function publishDiscordEmbed(
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        content: content || undefined,
+        content: finalContent || undefined,
         embeds: [embedData],
+        allowed_mentions: {
+          parse: ["everyone", "roles", "users"],
+        },
       }),
     });
 
