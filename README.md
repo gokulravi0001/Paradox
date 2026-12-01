@@ -225,8 +225,8 @@ The test suite verifies:
 ## Legal & Trust Pages (Operator Review)
 
 Before launching the website and bot publicly, the bot operator must review and customize the legal draft pages:
-- **Terms of Service:** [`src/app/terms/page.tsx`](file:///d:/Paradox/src/app/terms/page.tsx) (Route: `/terms`)
-- **Privacy Policy:** [`src/app/privacy/page.tsx`](file:///d:/Paradox/src/app/privacy/page.tsx) (Route: `/privacy`)
+- **Terms of Service:** [`src/app/terms/page.tsx`](src/app/terms/page.tsx) (Route: `/terms`)
+- **Privacy Policy:** [`src/app/privacy/page.tsx`](src/app/privacy/page.tsx) (Route: `/privacy`)
 
 Both documents include prominent placeholders:
 - `[OPERATOR_LEGAL_NAME]` — Name of your organization or legal entity

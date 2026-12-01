@@ -34,9 +34,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// ../DC BOTS/Paradox/node_modules/gifenc/dist/gifenc.js
+// node_modules/gifenc/dist/gifenc.js
 var require_gifenc = __commonJS({
-  "../DC BOTS/Paradox/node_modules/gifenc/dist/gifenc.js"(exports2) {
+  "node_modules/gifenc/dist/gifenc.js"(exports2) {
     var __defProp2 = Object.defineProperty;
     var __markAsModule = (target) => __defProp2(target, "__esModule", { value: true });
     var __export2 = (target, all) => {
@@ -846,16 +846,16 @@ var require_gifenc = __commonJS({
   }
 });
 
-// ../DC BOTS/Paradox/src/bot/index.ts
-var bot_exports = {};
-__export(bot_exports, {
+// src/bot/index.ts
+var index_exports = {};
+__export(index_exports, {
   SLASH_COMMANDS_DATA: () => SLASH_COMMANDS_DATA,
   startBot: () => startBot
 });
-module.exports = __toCommonJS(bot_exports);
+module.exports = __toCommonJS(index_exports);
 var import_dotenv = __toESM(require("dotenv"));
 
-// ../DC BOTS/Paradox/src/bot/client.ts
+// src/bot/client.ts
 var import_discord = require("discord.js");
 function createBotClient() {
   return new import_discord.Client({
@@ -876,10 +876,10 @@ function createBotClient() {
   });
 }
 
-// ../DC BOTS/Paradox/src/bot/events/ready.ts
+// src/bot/events/ready.ts
 var import_discord5 = require("discord.js");
 
-// ../DC BOTS/Paradox/src/lib/prisma.ts
+// src/lib/prisma.ts
 var import_client = require("@prisma/client");
 var prisma = global.prisma || new import_client.PrismaClient({
   log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"]
@@ -888,11 +888,11 @@ if (process.env.NODE_ENV !== "production") {
   global.prisma = prisma;
 }
 
-// ../DC BOTS/Paradox/src/bot/commands/index.ts
+// src/bot/commands/index.ts
 var import_discord3 = require("discord.js");
 var import_crypto = __toESM(require("crypto"));
 
-// ../DC BOTS/Paradox/src/bot/services/imageGenerator.ts
+// src/bot/services/imageGenerator.ts
 var import_canvas = require("@napi-rs/canvas");
 var gifencModule = __toESM(require_gifenc());
 var GIFEncoder2 = gifencModule.GIFEncoder || gifencModule.default;
@@ -1253,7 +1253,7 @@ async function generateAnimatedQuoteCard(options) {
   return Buffer.from(gif.bytes());
 }
 
-// ../DC BOTS/Paradox/src/bot/services/channelManager.ts
+// src/bot/services/channelManager.ts
 var import_discord2 = require("discord.js");
 async function ensureAdminIdeasChannel(guild, announcement, title) {
   if (announcement.adminChannelId) {
@@ -1330,7 +1330,7 @@ async function ensureAdminIdeasChannel(guild, announcement, title) {
   return channel;
 }
 
-// ../DC BOTS/Paradox/src/lib/discord.ts
+// src/lib/discord.ts
 var DISCORD_API_ENDPOINT = "https://discord.com/api/v10";
 var DISCORD_PERMISSIONS = {
   ADMINISTRATOR: BigInt(8),
@@ -1514,7 +1514,7 @@ async function optimizeVoiceChannelForCinema(channelId, options) {
   };
 }
 
-// ../DC BOTS/Paradox/src/bot/commands/index.ts
+// src/bot/commands/index.ts
 var SLASH_COMMANDS_DATA = [
   new import_discord3.SlashCommandBuilder().setName("help").setDescription("Explore Paradox commands, features, and dashboard link"),
   new import_discord3.SlashCommandBuilder().setName("ping").setDescription("Check bot latency and gateway connection"),
@@ -1710,6 +1710,14 @@ var SLASH_COMMANDS_DATA = [
     (opt) => opt.setName("image").setDescription("Optional Image or animated GIF file to attach with the announcement")
   ).addStringOption(
     (opt) => opt.setName("image_url").setDescription("Optional direct Image or GIF URL to attach with the announcement")
+  ).addStringOption(
+    (opt) => opt.setName("poll_question").setDescription("Optional Poll question to attach to this announcement")
+  ).addStringOption(
+    (opt) => opt.setName("poll_options").setDescription("Poll choices separated by | (e.g. Yes | No | Maybe) \u2014 up to 10")
+  ).addIntegerOption(
+    (opt) => opt.setName("poll_duration").setDescription("Poll duration in hours (1 to 768, default: 24)").setMinValue(1).setMaxValue(768)
+  ).addBooleanOption(
+    (opt) => opt.setName("poll_multiselect").setDescription("Allow members to pick multiple poll options (default: false)")
   ),
   // 11. Watch Movie / VC Cinema Launcher (No Quality Loss)
   new import_discord3.SlashCommandBuilder().setName("watch").setDescription("Launch synchronized movie or YouTube player in VC with uncapped high-def video quality").addStringOption(
@@ -2557,7 +2565,26 @@ Click the title above or the button below to enter **${serverName}**!
     const mention = interaction.options.getString("mention") || "NONE";
     const imageAttachment = interaction.options.getAttachment("image");
     const imageUrl = interaction.options.getString("image_url") || imageAttachment?.url || null;
+    const pollQuestion = interaction.options.getString("poll_question")?.trim() || null;
+    const pollOptionsRaw = interaction.options.getString("poll_options")?.trim() || null;
+    const pollDuration = interaction.options.getInteger("poll_duration") ?? 24;
+    const pollMultiselect = interaction.options.getBoolean("poll_multiselect") ?? false;
     await interaction.deferReply({ ephemeral: true });
+    let pollPayload = void 0;
+    if (pollQuestion || pollOptionsRaw) {
+      const parsedAnswers = pollOptionsRaw ? pollOptionsRaw.split("|").map((opt) => opt.trim()).filter(Boolean).slice(0, 10).map((text) => ({ text: text.slice(0, 55) })) : [{ text: "Yes" }, { text: "No" }];
+      if (parsedAnswers.length === 0) {
+        return interaction.editReply({
+          content: "\u274C Please provide at least 1 valid poll option separated by `|` (e.g., `Yes | No | Maybe`)."
+        });
+      }
+      pollPayload = {
+        question: { text: (pollQuestion || "Vote below!").slice(0, 300) },
+        answers: parsedAnswers,
+        duration: Math.min(Math.max(pollDuration, 1), 768),
+        allowMultiselect: pollMultiselect
+      };
+    }
     let mentionPrefix = "";
     if (mention === "EVERYONE") mentionPrefix = "@everyone\n";
     if (mention === "HERE") mentionPrefix = "@here\n";
@@ -2580,7 +2607,8 @@ Click the title above or the button below to enter **${serverName}**!
       const sentMsg = await channel.send({
         content: mentionPrefix + messageText,
         files: files.length > 0 ? files : void 0,
-        components
+        components,
+        poll: pollPayload
       });
       let createdThreadId = null;
       let createdAdminChannelId = null;
@@ -2628,7 +2656,7 @@ Type your event ideas, thoughts, and suggestions below, or click the **\u{1F4A1}
         }
       });
       return interaction.editReply({
-        content: `\u2705 **Announcement Broadcasted!** Posted to <#${channel.id}>${createdThreadId ? ` with discussion thread <#${createdThreadId}>` : ""}${createdAdminChannelId ? ` and private admin log <#${createdAdminChannelId}>` : ""}.`
+        content: `\u2705 **Announcement Broadcasted!** Posted to <#${channel.id}>${pollPayload ? " with an interactive poll" : ""}${createdThreadId ? ` with discussion thread <#${createdThreadId}>` : ""}${createdAdminChannelId ? ` and private admin log <#${createdAdminChannelId}>` : ""}.`
       });
     } catch (err) {
       return interaction.editReply({
@@ -3454,7 +3482,7 @@ Join a voice channel and type \`${prefix}cinema\` to optimize bitrate and video 
   }
 }
 
-// ../DC BOTS/Paradox/src/bot/services/ensureDb.ts
+// src/bot/services/ensureDb.ts
 async function ensureDatabaseSchema(prisma2) {
   try {
     console.log("[Database] Checking and ensuring database tables exist...");
@@ -3568,7 +3596,7 @@ async function ensureDatabaseSchema(prisma2) {
   }
 }
 
-// ../DC BOTS/Paradox/src/bot/events/ready.ts
+// src/bot/events/ready.ts
 async function onReady(client) {
   if (!client.user) return;
   console.log(`[Bot] Successfully connected to Discord Gateway as ${client.user.tag} (ID: ${client.user.id})`);
@@ -3620,10 +3648,10 @@ async function onReady(client) {
   }
 }
 
-// ../DC BOTS/Paradox/src/bot/events/messageCreate.ts
+// src/bot/events/messageCreate.ts
 var import_discord6 = require("discord.js");
 
-// ../DC BOTS/Paradox/src/bot/services/videoTransformer.ts
+// src/bot/services/videoTransformer.ts
 function extractAndTransformVideoUrls(content, enabledProviders = ["twitter", "tiktok", "instagram", "reddit", "bluesky", "threads"]) {
   if (!content || typeof content !== "string") return [];
   const results = [];
@@ -3749,7 +3777,7 @@ function extractAndTransformVideoUrls(content, enabledProviders = ["twitter", "t
   return results;
 }
 
-// ../DC BOTS/Paradox/src/bot/events/messageCreate.ts
+// src/bot/events/messageCreate.ts
 async function onMessageCreate(message) {
   if (message.author.bot || message.webhookId) return;
   if (!message.guild || !("send" in message.channel)) return;
@@ -3809,7 +3837,7 @@ ${linksList}`;
   }
 }
 
-// ../DC BOTS/Paradox/src/bot/services/reactionRoleService.ts
+// src/bot/services/reactionRoleService.ts
 function normalizeEmoji(reaction) {
   if (reaction.emoji.id) {
     return `${reaction.emoji.name}:${reaction.emoji.id}`;
@@ -3913,7 +3941,7 @@ async function handleReactionRemove(reaction, user) {
   }
 }
 
-// ../DC BOTS/Paradox/src/bot/events/messageReactionAdd.ts
+// src/bot/events/messageReactionAdd.ts
 async function onMessageReactionAdd(reaction, user) {
   try {
     if (reaction.partial) {
@@ -3929,7 +3957,7 @@ async function onMessageReactionAdd(reaction, user) {
   }
 }
 
-// ../DC BOTS/Paradox/src/bot/events/messageReactionRemove.ts
+// src/bot/events/messageReactionRemove.ts
 async function onMessageReactionRemove(reaction, user) {
   try {
     if (reaction.partial) {
@@ -3945,7 +3973,7 @@ async function onMessageReactionRemove(reaction, user) {
   }
 }
 
-// ../DC BOTS/Paradox/src/bot/events/interactionCreate.ts
+// src/bot/events/interactionCreate.ts
 var import_discord7 = require("discord.js");
 var recentSubmissions = /* @__PURE__ */ new Map();
 async function onInteractionCreate(interaction) {
@@ -4289,7 +4317,7 @@ async function sendRoleRemoveResponse(interaction, role, mapping) {
   });
 }
 
-// ../DC BOTS/Paradox/src/bot/events/guildMemberAdd.ts
+// src/bot/events/guildMemberAdd.ts
 var import_discord8 = require("discord.js");
 async function onGuildMemberAdd(member) {
   if (member.user.bot) return;
@@ -4415,7 +4443,7 @@ async function onGuildMemberAdd(member) {
   }
 }
 
-// ../DC BOTS/Paradox/src/bot/events/guildMemberRemove.ts
+// src/bot/events/guildMemberRemove.ts
 var import_discord9 = require("discord.js");
 async function onGuildMemberRemove(member) {
   if (member.user?.bot) return;
@@ -4523,7 +4551,7 @@ async function onGuildMemberRemove(member) {
   }
 }
 
-// ../DC BOTS/Paradox/src/bot/index.ts
+// src/bot/index.ts
 import_dotenv.default.config();
 async function startBot() {
   const token = process.env.DISCORD_BOT_TOKEN;

@@ -401,6 +401,22 @@ export const SLASH_COMMANDS_DATA = [
     )
     .addStringOption((opt) =>
       opt.setName("image_url").setDescription("Optional direct Image or GIF URL to attach with the announcement")
+    )
+    .addStringOption((opt) =>
+      opt.setName("poll_question").setDescription("Optional Poll question to attach to this announcement")
+    )
+    .addStringOption((opt) =>
+      opt.setName("poll_options").setDescription("Poll choices separated by | (e.g. Yes | No | Maybe) — up to 10")
+    )
+    .addIntegerOption((opt) =>
+      opt
+        .setName("poll_duration")
+        .setDescription("Poll duration in hours (1 to 768, default: 24)")
+        .setMinValue(1)
+        .setMaxValue(768)
+    )
+    .addBooleanOption((opt) =>
+      opt.setName("poll_multiselect").setDescription("Allow members to pick multiple poll options (default: false)")
     ),
 
   // 11. Watch Movie / VC Cinema Launcher (No Quality Loss)
@@ -1525,8 +1541,37 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
     const mention = interaction.options.getString("mention") || "NONE";
     const imageAttachment = interaction.options.getAttachment("image");
     const imageUrl = interaction.options.getString("image_url") || imageAttachment?.url || null;
+    const pollQuestion = interaction.options.getString("poll_question")?.trim() || null;
+    const pollOptionsRaw = interaction.options.getString("poll_options")?.trim() || null;
+    const pollDuration = interaction.options.getInteger("poll_duration") ?? 24;
+    const pollMultiselect = interaction.options.getBoolean("poll_multiselect") ?? false;
 
     await interaction.deferReply({ ephemeral: true });
+
+    let pollPayload: any = undefined;
+    if (pollQuestion || pollOptionsRaw) {
+      const parsedAnswers = pollOptionsRaw
+        ? pollOptionsRaw
+            .split("|")
+            .map((opt) => opt.trim())
+            .filter(Boolean)
+            .slice(0, 10)
+            .map((text) => ({ text: text.slice(0, 55) }))
+        : [{ text: "Yes" }, { text: "No" }];
+
+      if (parsedAnswers.length === 0) {
+        return interaction.editReply({
+          content: "❌ Please provide at least 1 valid poll option separated by `|` (e.g., `Yes | No | Maybe`).",
+        });
+      }
+
+      pollPayload = {
+        question: { text: (pollQuestion || "Vote below!").slice(0, 300) },
+        answers: parsedAnswers,
+        duration: Math.min(Math.max(pollDuration, 1), 768),
+        allowMultiselect: pollMultiselect,
+      };
+    }
 
     let mentionPrefix = "";
     if (mention === "EVERYONE") mentionPrefix = "@everyone\n";
@@ -1558,6 +1603,7 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
         content: mentionPrefix + messageText,
         files: files.length > 0 ? files : undefined,
         components,
+        poll: pollPayload,
       });
 
       let createdThreadId: string | null = null;
@@ -1608,7 +1654,7 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
       });
 
       return interaction.editReply({
-        content: `✅ **Announcement Broadcasted!** Posted to <#${channel.id}>${createdThreadId ? ` with discussion thread <#${createdThreadId}>` : ""}${createdAdminChannelId ? ` and private admin log <#${createdAdminChannelId}>` : ""}.`,
+        content: `✅ **Announcement Broadcasted!** Posted to <#${channel.id}>${pollPayload ? " with an interactive poll" : ""}${createdThreadId ? ` with discussion thread <#${createdThreadId}>` : ""}${createdAdminChannelId ? ` and private admin log <#${createdAdminChannelId}>` : ""}.`,
       });
     } catch (err: any) {
       return interaction.editReply({
