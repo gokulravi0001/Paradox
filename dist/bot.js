@@ -1708,6 +1708,74 @@ async function createGuildRoleWithStyle(guildId, options) {
   }
   throw new Error("Failed to create role after fallback attempts.");
 }
+function parseMassRoleInput(rawText, forcedStyle = "AUTO") {
+  if (!rawText || !rawText.trim()) return [];
+  const normalized = rawText.replace(/(#[0-9a-fA-F]{6})\s+(?=[^#\s,][^,\n;]*,)/g, "$1\n").replace(/;/g, "\n");
+  const lines = normalized.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const entries = [];
+  for (const line of lines) {
+    const parts = line.split(",").map((p) => p.trim()).filter(Boolean);
+    if (parts.length === 0) continue;
+    const name = parts[0].slice(0, 100);
+    if (!name) continue;
+    const c1 = parts[1] ? parseRoleColorInt(parts[1]) : null;
+    const c2 = parts[2] ? parseRoleColorInt(parts[2]) : null;
+    const primaryColor = c1 ?? 5793266;
+    let style = "SOLID";
+    if (forcedStyle !== "AUTO") {
+      style = forcedStyle;
+    } else if (c2 !== null) {
+      style = "GRADIENT";
+    } else {
+      style = "SOLID";
+    }
+    const secondaryColor = style === "GRADIENT" ? c2 ?? primaryColor : null;
+    entries.push({
+      name,
+      style,
+      primaryColor,
+      secondaryColor
+    });
+  }
+  return entries;
+}
+async function executeMassRoleCreation(guildId, entries, options) {
+  const created = [];
+  const failed = [];
+  const warningSet = /* @__PURE__ */ new Set();
+  const batch = entries.slice(0, 50);
+  for (const entry of batch) {
+    try {
+      const { role, warnings } = await createGuildRoleWithStyle(guildId, {
+        name: entry.name,
+        style: entry.style,
+        primaryColor: entry.primaryColor,
+        secondaryColor: entry.secondaryColor,
+        hoist: options?.hoist ?? false,
+        mentionable: options?.mentionable ?? false
+      });
+      created.push({
+        id: role.id,
+        name: role.name,
+        color: role.color
+      });
+      for (const w of warnings) {
+        warningSet.add(w);
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    } catch (err) {
+      failed.push({
+        name: entry.name,
+        reason: err?.message || "Unknown error"
+      });
+    }
+  }
+  return {
+    created,
+    failed,
+    warnings: Array.from(warningSet)
+  };
+}
 
 // src/bot/commands/index.ts
 var SLASH_COMMANDS_DATA = [
@@ -1973,6 +2041,23 @@ var SLASH_COMMANDS_DATA = [
     (opt) => opt.setName("hoist").setDescription("Display role members separately in the member list")
   ).addBooleanOption(
     (opt) => opt.setName("mentionable").setDescription("Allow anyone to @mention this role")
+  ),
+  // 15. Mass Create Roles from Text / List
+  new import_discord3.SlashCommandBuilder().setName("massrole").setDescription("Create many roles at once from text like: Role Name, #Color1, #Color2").setDefaultMemberPermissions(import_discord3.PermissionsBitField.Flags.ManageRoles).addStringOption(
+    (opt) => opt.setName("roles").setDescription("Paste role lines (e.g. Cotton Candy, #FF9A9E, #FECFEF) or leave blank for multi-line popup")
+  ).addAttachmentOption(
+    (opt) => opt.setName("file").setDescription("Optional .txt or .csv file containing your role list")
+  ).addStringOption(
+    (opt) => opt.setName("style").setDescription("Role color style (Auto = 2 colors -> Gradient, 1 color -> Solid)").addChoices(
+      { name: "\u26A1 Auto-Detect (2 colors = Gradient, 1 = Solid)", value: "AUTO" },
+      { name: "\u{1F308} Force Gradient (2 Colors)", value: "GRADIENT" },
+      { name: "\u{1F3A8} Force Solid (1 Color)", value: "SOLID" },
+      { name: "\u2728 Force Holographic", value: "HOLOGRAPHIC" }
+    )
+  ).addBooleanOption(
+    (opt) => opt.setName("hoist").setDescription("Display all created roles separately in the member list")
+  ).addBooleanOption(
+    (opt) => opt.setName("mentionable").setDescription("Allow anyone to @mention these roles")
   )
 ];
 async function resolveMessageFromInput(channel, input) {
@@ -3014,6 +3099,54 @@ Type your event ideas, thoughts, and suggestions below, or click the **\u{1F4A1}
       });
     }
   }
+  if (commandName === "massrole") {
+    const canManageRoles = memberPermissions?.has(import_discord3.PermissionsBitField.Flags.ManageRoles) || memberPermissions?.has(import_discord3.PermissionsBitField.Flags.Administrator);
+    if (!canManageRoles) {
+      return interaction.reply({
+        content: "\u26D4 You need **Manage Roles** permissions to create roles.",
+        ephemeral: true
+      });
+    }
+    const rolesText = interaction.options.getString("roles")?.trim() || "";
+    const fileAttachment = interaction.options.getAttachment("file");
+    const styleChoice = interaction.options.getString("style") || "AUTO";
+    const hoist = interaction.options.getBoolean("hoist") ?? false;
+    const mentionable = interaction.options.getBoolean("mentionable") ?? false;
+    if (!rolesText && !fileAttachment) {
+      const modal = new import_discord3.ModalBuilder().setCustomId(`massrole_modal_${styleChoice}_${hoist ? "1" : "0"}_${mentionable ? "1" : "0"}`).setTitle("\u{1F3A8} Mass Create Roles").addComponents(
+        new import_discord3.ActionRowBuilder().addComponents(
+          new import_discord3.TextInputBuilder().setCustomId("roles_list").setLabel("Roles (Name, #Color1, #Color2 per line)").setStyle(import_discord3.TextInputStyle.Paragraph).setPlaceholder(
+            "Cotton Candy, #FF9A9E, #FECFEF\nLavender Mist, #C3B1E1, #E0C3FC\nMint Sorbet, #A8E6CF, #DCEDC1"
+          ).setRequired(true).setMaxLength(4e3)
+        )
+      );
+      return await interaction.showModal(modal);
+    }
+    await interaction.deferReply({ ephemeral: true });
+    let rawInput = rolesText;
+    if (fileAttachment) {
+      try {
+        const res = await fetch(fileAttachment.url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const fileText = await res.text();
+        rawInput = rawInput ? `${rawInput}
+${fileText}` : fileText;
+      } catch (err) {
+        return interaction.editReply({
+          content: `\u274C Failed to read attached file: ${err.message}`
+        });
+      }
+    }
+    const entries = parseMassRoleInput(rawInput, styleChoice);
+    if (entries.length === 0) {
+      return interaction.editReply({
+        content: "\u274C No valid roles found. Use format: `Role Name, #Color1, #Color2` (one per line)."
+      });
+    }
+    const result = await executeMassRoleCreation(guild.id, entries, { hoist, mentionable });
+    const embed = buildMassRoleSummaryEmbed(guild.name, result, entries.length);
+    return interaction.editReply({ embeds: [embed] });
+  }
   if (commandName === "watch") {
     await interaction.deferReply();
     const chosenActivityKey = interaction.options.getString("activity") || "WATCH_TOGETHER";
@@ -3827,9 +3960,68 @@ Join a voice channel and type \`${prefix}cinema\` to optimize bitrate and video 
       return message.reply(`\u274C **Failed to optimize voice channel:** ${err.message}`);
     }
   }
+  if (command === "massrole") {
+    const canManageRoles = member?.permissions.has(import_discord3.PermissionsBitField.Flags.ManageRoles) || member?.permissions.has(import_discord3.PermissionsBitField.Flags.Administrator);
+    if (!canManageRoles || !guild) {
+      return message.reply("\u26D4 You need **Manage Roles** permissions to create roles.");
+    }
+    const rawBody = message.content.slice(prefix.length + command.length).trim();
+    if (!rawBody) {
+      return message.reply(
+        `Usage: \`${prefix}massrole\` followed by lines like:
+\`\`\`
+Cotton Candy, #FF9A9E, #FECFEF
+Lavender Mist, #C3B1E1, #E0C3FC
+\`\`\`
+Or run \`/massrole\` for an interactive popup!`
+      );
+    }
+    const entries = parseMassRoleInput(rawBody, "AUTO");
+    if (entries.length === 0) {
+      return message.reply("\u274C No valid roles found. Use format: `Role Name, #Color1, #Color2` (one per line).");
+    }
+    const statusMsg = await message.reply(`\u23F3 Creating **${Math.min(entries.length, 50)}** roles...`);
+    const result = await executeMassRoleCreation(guild.id, entries);
+    const embed = buildMassRoleSummaryEmbed(guild.name, result, entries.length);
+    return statusMsg.edit({ content: "", embeds: [embed] });
+  }
   if (command === "dashboard") {
     return message.reply(`Manage Paradox in the web dashboard: ${appUrl}/dashboard/${guild?.id}`);
   }
+}
+function buildMassRoleSummaryEmbed(guildName, result, totalRequested) {
+  const createdMentions = result.created.map((r) => `<@&${r.id}>`);
+  let createdListStr = createdMentions.join(" \u2022 ");
+  if (createdListStr.length > 1e3) {
+    createdListStr = `${createdMentions.slice(0, 25).join(" \u2022 ")}
+*...and ${createdMentions.length - 25} more!*`;
+  }
+  const embed = new import_discord3.EmbedBuilder().setColor(result.created[0]?.color || 5763719).setTitle(`\u{1F3A8} Mass Role Creation Complete (${result.created.length}/${Math.min(totalRequested, 50)})`).setDescription(
+    result.created.length > 0 ? `Created **${result.created.length}** role(s) in **${guildName}**!` : `No roles were created in **${guildName}**.`
+  );
+  if (createdListStr) {
+    embed.addFields({
+      name: "\u2705 Created Roles",
+      value: createdListStr
+    });
+  }
+  if (result.failed.length > 0) {
+    const failedStr = result.failed.slice(0, 10).map((f) => `\u2022 **${f.name}**: ${f.reason}`).join("\n");
+    embed.addFields({
+      name: `\u274C Failed (${result.failed.length})`,
+      value: failedStr.slice(0, 1024)
+    });
+  }
+  if (result.warnings.length > 0) {
+    embed.addFields({
+      name: "\u26A0\uFE0F Discord Server Notes",
+      value: result.warnings.map((w) => `\u2022 ${w}`).join("\n").slice(0, 1024)
+    });
+  }
+  if (totalRequested > 50) {
+    embed.setFooter({ text: "Note: Batches are capped at 50 roles per command for Discord rate-limit safety." });
+  }
+  return embed;
 }
 
 // src/bot/services/ensureDb.ts
@@ -4382,6 +4574,34 @@ async function onInteractionCreate(interaction) {
       return await interaction.showModal(modal);
     }
   } else if (interaction.isModalSubmit()) {
+    if (interaction.customId.startsWith("massrole_modal_")) {
+      const guild = interaction.guild;
+      if (!guild) {
+        return interaction.reply({ content: "\u274C This can only be used inside a server.", ephemeral: true });
+      }
+      const canManageRoles = interaction.memberPermissions?.has(import_discord7.PermissionsBitField.Flags.ManageRoles) || interaction.memberPermissions?.has(import_discord7.PermissionsBitField.Flags.Administrator);
+      if (!canManageRoles) {
+        return interaction.reply({
+          content: "\u26D4 You need **Manage Roles** permissions to create roles.",
+          ephemeral: true
+        });
+      }
+      const [, , styleChoice, hoistFlag, mentionableFlag] = interaction.customId.split("_");
+      const rawList = interaction.fields.getTextInputValue("roles_list")?.trim() || "";
+      await interaction.deferReply({ ephemeral: true }).catch(() => null);
+      const entries = parseMassRoleInput(rawList, styleChoice || "AUTO");
+      if (entries.length === 0) {
+        return interaction.editReply({
+          content: "\u274C No valid roles found. Use format: `Role Name, #Color1, #Color2` (one per line)."
+        });
+      }
+      const result = await executeMassRoleCreation(guild.id, entries, {
+        hoist: hoistFlag === "1",
+        mentionable: mentionableFlag === "1"
+      });
+      const embed = buildMassRoleSummaryEmbed(guild.name, result, entries.length);
+      return interaction.editReply({ embeds: [embed] });
+    }
     if (interaction.customId.startsWith("announcement_modal_")) {
       const announcementId = interaction.customId.replace("announcement_modal_", "");
       const ideaText = interaction.fields.getTextInputValue("idea_text")?.trim();
@@ -4668,7 +4888,7 @@ async function sendRoleRemoveResponse(interaction, role, mapping) {
 }
 
 // src/bot/events/guildMemberAdd.ts
-var import_discord8 = require("discord.js");
+var import_discord9 = require("discord.js");
 async function onGuildMemberAdd(member) {
   if (member.user.bot) return;
   const guildId = member.guild.id;
@@ -4722,7 +4942,7 @@ async function onGuildMemberAdd(member) {
         if (config.welcomeEmbed) {
           try {
             const raw = JSON.parse(config.welcomeEmbed);
-            embed = new import_discord8.EmbedBuilder();
+            embed = new import_discord9.EmbedBuilder();
             if (raw.title) {
               let titleHeader = replaceTags(raw.title);
               titleHeader = titleHeader.replace(/<@!?\d+>/g, `@${userDisplayName}`);
@@ -4794,7 +5014,7 @@ async function onGuildMemberAdd(member) {
 }
 
 // src/bot/events/guildMemberRemove.ts
-var import_discord9 = require("discord.js");
+var import_discord10 = require("discord.js");
 async function onGuildMemberRemove(member) {
   if (member.user?.bot) return;
   const guildId = member.guild.id;
@@ -4837,7 +5057,7 @@ async function onGuildMemberRemove(member) {
     if (config.goodbyeEmbed) {
       try {
         const raw = JSON.parse(config.goodbyeEmbed);
-        embed = new import_discord9.EmbedBuilder();
+        embed = new import_discord10.EmbedBuilder();
         if (raw.title) {
           let titleHeader = replaceTags(raw.title);
           titleHeader = titleHeader.replace(/<@!?\d+>/g, `@${userDisplayName}`);

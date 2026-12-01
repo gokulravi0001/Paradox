@@ -1268,3 +1268,129 @@ export async function createGuildRoleWithStyle(
 
   throw new Error("Failed to create role after fallback attempts.");
 }
+
+export interface ParsedMassRoleEntry {
+  name: string;
+  style: RoleStyle;
+  primaryColor: number;
+  secondaryColor: number | null;
+}
+
+/**
+ * Parse multi-line or inline mass role definitions like:
+ * "Cotton Candy, #FF9A9E, #FECFEF"
+ */
+export function parseMassRoleInput(
+  rawText: string,
+  forcedStyle: RoleStyle | "AUTO" = "AUTO"
+): ParsedMassRoleEntry[] {
+  if (!rawText || !rawText.trim()) return [];
+
+  // Normalize collapsed single-line pastes: split right after a hex color followed by whitespace & next role name
+  const normalized = rawText
+    .replace(/(#[0-9a-fA-F]{6})\s+(?=[^#\s,][^,\n;]*,)/g, "$1\n")
+    .replace(/;/g, "\n");
+
+  const lines = normalized
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const entries: ParsedMassRoleEntry[] = [];
+
+  for (const line of lines) {
+    const parts = line
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    if (parts.length === 0) continue;
+
+    const name = parts[0].slice(0, 100);
+    if (!name) continue;
+
+    const c1 = parts[1] ? parseRoleColorInt(parts[1]) : null;
+    const c2 = parts[2] ? parseRoleColorInt(parts[2]) : null;
+
+    const primaryColor = c1 ?? 0x5865f2;
+    let style: RoleStyle = "SOLID";
+
+    if (forcedStyle !== "AUTO") {
+      style = forcedStyle;
+    } else if (c2 !== null) {
+      style = "GRADIENT";
+    } else {
+      style = "SOLID";
+    }
+
+    const secondaryColor =
+      style === "GRADIENT" ? (c2 ?? primaryColor) : null;
+
+    entries.push({
+      name,
+      style,
+      primaryColor,
+      secondaryColor,
+    });
+  }
+
+  return entries;
+}
+
+export interface MassRoleBatchResult {
+  created: Array<{ id: string; name: string; color: number }>;
+  failed: Array<{ name: string; reason: string }>;
+  warnings: string[];
+}
+
+/**
+ * Create multiple Discord roles sequentially with rate-limit safety
+ */
+export async function executeMassRoleCreation(
+  guildId: string,
+  entries: ParsedMassRoleEntry[],
+  options?: { hoist?: boolean; mentionable?: boolean }
+): Promise<MassRoleBatchResult> {
+  const created: Array<{ id: string; name: string; color: number }> = [];
+  const failed: Array<{ name: string; reason: string }> = [];
+  const warningSet = new Set<string>();
+
+  const batch = entries.slice(0, 50);
+
+  for (const entry of batch) {
+    try {
+      const { role, warnings } = await createGuildRoleWithStyle(guildId, {
+        name: entry.name,
+        style: entry.style,
+        primaryColor: entry.primaryColor,
+        secondaryColor: entry.secondaryColor,
+        hoist: options?.hoist ?? false,
+        mentionable: options?.mentionable ?? false,
+      });
+
+      created.push({
+        id: role.id,
+        name: role.name,
+        color: role.color,
+      });
+
+      for (const w of warnings) {
+        warningSet.add(w);
+      }
+
+      // Gentle spacing to avoid Discord burst rate limits on role creation
+      await new Promise((r) => setTimeout(r, 250));
+    } catch (err: any) {
+      failed.push({
+        name: entry.name,
+        reason: err?.message || "Unknown error",
+      });
+    }
+  }
+
+  return {
+    created,
+    failed,
+    warnings: Array.from(warningSet),
+  };
+}

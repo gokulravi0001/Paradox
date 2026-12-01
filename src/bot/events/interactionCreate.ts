@@ -12,8 +12,9 @@ import {
   ChannelType,
 } from "discord.js";
 import { prisma } from "@/lib/prisma";
-import { handleSlashCommand } from "../commands";
+import { handleSlashCommand, buildMassRoleSummaryEmbed } from "../commands";
 import { ensureAdminIdeasChannel } from "../services/channelManager";
+import { parseMassRoleInput, executeMassRoleCreation, RoleStyle } from "@/lib/discord";
 
 // In-memory cache to debounce accidental double-clicks from members
 const recentSubmissions = new Map<string, number>();
@@ -102,6 +103,44 @@ export async function onInteractionCreate(interaction: Interaction) {
       return await interaction.showModal(modal);
     }
   } else if (interaction.isModalSubmit()) {
+    // Handle /massrole Modal submission
+    if (interaction.customId.startsWith("massrole_modal_")) {
+      const guild = interaction.guild;
+      if (!guild) {
+        return interaction.reply({ content: "❌ This can only be used inside a server.", ephemeral: true });
+      }
+
+      const canManageRoles =
+        interaction.memberPermissions?.has(PermissionsBitField.Flags.ManageRoles) ||
+        interaction.memberPermissions?.has(PermissionsBitField.Flags.Administrator);
+
+      if (!canManageRoles) {
+        return interaction.reply({
+          content: "⛔ You need **Manage Roles** permissions to create roles.",
+          ephemeral: true,
+        });
+      }
+
+      const [, , styleChoice, hoistFlag, mentionableFlag] = interaction.customId.split("_");
+      const rawList = interaction.fields.getTextInputValue("roles_list")?.trim() || "";
+
+      await interaction.deferReply({ ephemeral: true }).catch(() => null);
+
+      const entries = parseMassRoleInput(rawList, (styleChoice as RoleStyle | "AUTO") || "AUTO");
+      if (entries.length === 0) {
+        return interaction.editReply({
+          content: "❌ No valid roles found. Use format: `Role Name, #Color1, #Color2` (one per line).",
+        });
+      }
+
+      const result = await executeMassRoleCreation(guild.id, entries, {
+        hoist: hoistFlag === "1",
+        mentionable: mentionableFlag === "1",
+      });
+      const embed = buildMassRoleSummaryEmbed(guild.name, result, entries.length);
+      return interaction.editReply({ embeds: [embed] });
+    }
+
     // Handle submission of ideas from Typable Announcement Modal
     if (interaction.customId.startsWith("announcement_modal_")) {
       const announcementId = interaction.customId.replace("announcement_modal_", "");

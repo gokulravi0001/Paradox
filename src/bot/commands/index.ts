@@ -15,6 +15,9 @@ import {
   AttachmentBuilder,
   User,
   GuildMember,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
 } from "discord.js";
 import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
@@ -34,6 +37,9 @@ import {
   createGuildRoleWithStyle,
   parseRoleColorInt,
   RoleStyle,
+  parseMassRoleInput,
+  executeMassRoleCreation,
+  MassRoleBatchResult,
 } from "@/lib/discord";
 
 export const SLASH_COMMANDS_DATA = [
@@ -535,6 +541,37 @@ export const SLASH_COMMANDS_DATA = [
     )
     .addBooleanOption((opt) =>
       opt.setName("mentionable").setDescription("Allow anyone to @mention this role")
+    ),
+
+  // 15. Mass Create Roles from Text / List
+  new SlashCommandBuilder()
+    .setName("massrole")
+    .setDescription("Create many roles at once from text like: Role Name, #Color1, #Color2")
+    .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageRoles)
+    .addStringOption((opt) =>
+      opt
+        .setName("roles")
+        .setDescription("Paste role lines (e.g. Cotton Candy, #FF9A9E, #FECFEF) or leave blank for multi-line popup")
+    )
+    .addAttachmentOption((opt) =>
+      opt.setName("file").setDescription("Optional .txt or .csv file containing your role list")
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("style")
+        .setDescription("Role color style (Auto = 2 colors -> Gradient, 1 color -> Solid)")
+        .addChoices(
+          { name: "⚡ Auto-Detect (2 colors = Gradient, 1 = Solid)", value: "AUTO" },
+          { name: "🌈 Force Gradient (2 Colors)", value: "GRADIENT" },
+          { name: "🎨 Force Solid (1 Color)", value: "SOLID" },
+          { name: "✨ Force Holographic", value: "HOLOGRAPHIC" }
+        )
+    )
+    .addBooleanOption((opt) =>
+      opt.setName("hoist").setDescription("Display all created roles separately in the member list")
+    )
+    .addBooleanOption((opt) =>
+      opt.setName("mentionable").setDescription("Allow anyone to @mention these roles")
     ),
 ];
 
@@ -1905,6 +1942,75 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
     }
   }
 
+  // /massrole (Bulk Create Roles from Text or Modal)
+  if (commandName === "massrole") {
+    const canManageRoles =
+      memberPermissions?.has(PermissionsBitField.Flags.ManageRoles) ||
+      memberPermissions?.has(PermissionsBitField.Flags.Administrator);
+
+    if (!canManageRoles) {
+      return interaction.reply({
+        content: "⛔ You need **Manage Roles** permissions to create roles.",
+        ephemeral: true,
+      });
+    }
+
+    const rolesText = interaction.options.getString("roles")?.trim() || "";
+    const fileAttachment = interaction.options.getAttachment("file");
+    const styleChoice = (interaction.options.getString("style") || "AUTO") as RoleStyle | "AUTO";
+    const hoist = interaction.options.getBoolean("hoist") ?? false;
+    const mentionable = interaction.options.getBoolean("mentionable") ?? false;
+
+    // If neither text nor file was provided, open a multi-line Modal popup!
+    if (!rolesText && !fileAttachment) {
+      const modal = new ModalBuilder()
+        .setCustomId(`massrole_modal_${styleChoice}_${hoist ? "1" : "0"}_${mentionable ? "1" : "0"}`)
+        .setTitle("🎨 Mass Create Roles")
+        .addComponents(
+          new ActionRowBuilder<TextInputBuilder>().addComponents(
+            new TextInputBuilder()
+              .setCustomId("roles_list")
+              .setLabel("Roles (Name, #Color1, #Color2 per line)")
+              .setStyle(TextInputStyle.Paragraph)
+              .setPlaceholder(
+                "Cotton Candy, #FF9A9E, #FECFEF\nLavender Mist, #C3B1E1, #E0C3FC\nMint Sorbet, #A8E6CF, #DCEDC1"
+              )
+              .setRequired(true)
+              .setMaxLength(4000)
+          )
+        );
+      return await interaction.showModal(modal);
+    }
+
+    await interaction.deferReply({ ephemeral: true });
+
+    let rawInput = rolesText;
+    if (fileAttachment) {
+      try {
+        const res = await fetch(fileAttachment.url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const fileText = await res.text();
+        rawInput = rawInput ? `${rawInput}\n${fileText}` : fileText;
+      } catch (err: any) {
+        return interaction.editReply({
+          content: `❌ Failed to read attached file: ${err.message}`,
+        });
+      }
+    }
+
+    const entries = parseMassRoleInput(rawInput, styleChoice);
+    if (entries.length === 0) {
+      return interaction.editReply({
+        content:
+          "❌ No valid roles found. Use format: `Role Name, #Color1, #Color2` (one per line).",
+      });
+    }
+
+    const result = await executeMassRoleCreation(guild.id, entries, { hoist, mentionable });
+    const embed = buildMassRoleSummaryEmbed(guild.name, result, entries.length);
+    return interaction.editReply({ embeds: [embed] });
+  }
+
   // /watch (or /movienight)
   if (commandName === "watch") {
     await interaction.deferReply();
@@ -2980,7 +3086,86 @@ export async function handleTextCommand(message: Message, prefix: string) {
     }
   }
 
+  if (command === "massrole") {
+    const canManageRoles =
+      member?.permissions.has(PermissionsBitField.Flags.ManageRoles) ||
+      member?.permissions.has(PermissionsBitField.Flags.Administrator);
+
+    if (!canManageRoles || !guild) {
+      return message.reply("⛔ You need **Manage Roles** permissions to create roles.");
+    }
+
+    const rawBody = message.content.slice(prefix.length + command.length).trim();
+    if (!rawBody) {
+      return message.reply(
+        `Usage: \`${prefix}massrole\` followed by lines like:\n\`\`\`\nCotton Candy, #FF9A9E, #FECFEF\nLavender Mist, #C3B1E1, #E0C3FC\n\`\`\`\nOr run \`/massrole\` for an interactive popup!`
+      );
+    }
+
+    const entries = parseMassRoleInput(rawBody, "AUTO");
+    if (entries.length === 0) {
+      return message.reply("❌ No valid roles found. Use format: `Role Name, #Color1, #Color2` (one per line).");
+    }
+
+    const statusMsg = await message.reply(`⏳ Creating **${Math.min(entries.length, 50)}** roles...`);
+    const result = await executeMassRoleCreation(guild.id, entries);
+    const embed = buildMassRoleSummaryEmbed(guild.name, result, entries.length);
+    return statusMsg.edit({ content: "", embeds: [embed] });
+  }
+
   if (command === "dashboard") {
     return message.reply(`Manage Paradox in the web dashboard: ${appUrl}/dashboard/${guild?.id}`);
   }
+}
+
+export function buildMassRoleSummaryEmbed(
+  guildName: string,
+  result: MassRoleBatchResult,
+  totalRequested: number
+): EmbedBuilder {
+  const createdMentions = result.created.map((r) => `<@&${r.id}>`);
+  let createdListStr = createdMentions.join(" • ");
+  if (createdListStr.length > 1000) {
+    createdListStr = `${createdMentions.slice(0, 25).join(" • ")}\n*...and ${createdMentions.length - 25} more!*`;
+  }
+
+  const embed = new EmbedBuilder()
+    .setColor(result.created[0]?.color || 0x57f287)
+    .setTitle(`🎨 Mass Role Creation Complete (${result.created.length}/${Math.min(totalRequested, 50)})`)
+    .setDescription(
+      result.created.length > 0
+        ? `Created **${result.created.length}** role(s) in **${guildName}**!`
+        : `No roles were created in **${guildName}**.`
+    );
+
+  if (createdListStr) {
+    embed.addFields({
+      name: "✅ Created Roles",
+      value: createdListStr,
+    });
+  }
+
+  if (result.failed.length > 0) {
+    const failedStr = result.failed
+      .slice(0, 10)
+      .map((f) => `• **${f.name}**: ${f.reason}`)
+      .join("\n");
+    embed.addFields({
+      name: `❌ Failed (${result.failed.length})`,
+      value: failedStr.slice(0, 1024),
+    });
+  }
+
+  if (result.warnings.length > 0) {
+    embed.addFields({
+      name: "⚠️ Discord Server Notes",
+      value: result.warnings.map((w) => `• ${w}`).join("\n").slice(0, 1024),
+    });
+  }
+
+  if (totalRequested > 50) {
+    embed.setFooter({ text: "Note: Batches are capped at 50 roles per command for Discord rate-limit safety." });
+  }
+
+  return embed;
 }
