@@ -30,6 +30,7 @@ import {
   DISCORD_ACTIVITIES,
   createDiscordActivityInvite,
   optimizeVoiceChannelForCinema,
+  updateBotGuildProfile,
 } from "@/lib/discord";
 
 export const SLASH_COMMANDS_DATA = [
@@ -468,6 +469,24 @@ export const SLASH_COMMANDS_DATA = [
           { name: "128 kbps (Tier 1 High Definition)", value: 128000 },
           { name: "96 kbps (Standard Server Maximum)", value: 96000 }
         )
+    ),
+
+  // 13. Server-Specific Bot Avatar (PFP) & Nickname
+  new SlashCommandBuilder()
+    .setName("setpfp")
+    .setDescription("Change Paradox's profile picture (logo) or nickname for this specific server")
+    .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageGuild)
+    .addAttachmentOption((opt) =>
+      opt.setName("image").setDescription("Upload a new logo image or GIF for this server")
+    )
+    .addStringOption((opt) =>
+      opt.setName("image_url").setDescription("Direct image or GIF URL for Paradox's logo in this server")
+    )
+    .addStringOption((opt) =>
+      opt.setName("nickname").setDescription("Optional server nickname for Paradox (leave blank to keep current)")
+    )
+    .addBooleanOption((opt) =>
+      opt.setName("reset").setDescription("Reset Paradox's logo back to default in this server")
     ),
 ];
 
@@ -1659,6 +1678,71 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
     } catch (err: any) {
       return interaction.editReply({
         content: `❌ Failed to broadcast announcement: ${err.message}`,
+      });
+    }
+  }
+
+  // /setpfp (Per-Server Bot Avatar & Nickname)
+  if (commandName === "setpfp") {
+    if (!isManager) {
+      return interaction.reply({
+        content: "⛔ You need **Manage Server** permissions to change Paradox's server logo.",
+        ephemeral: true,
+      });
+    }
+
+    const imageAttachment = interaction.options.getAttachment("image");
+    const imageUrlInput = interaction.options.getString("image_url")?.trim() || null;
+    const nicknameInput = interaction.options.getString("nickname");
+    const resetLogo = interaction.options.getBoolean("reset") ?? false;
+
+    const targetImageUrl = imageAttachment?.url || imageUrlInput;
+
+    if (!resetLogo && !targetImageUrl && nicknameInput === null) {
+      return interaction.reply({
+        content:
+          "⚠️ Please provide an `image`, an `image_url`, a `nickname`, or set `reset: True` to restore the default logo.",
+        ephemeral: true,
+      });
+    }
+
+    await interaction.deferReply({ ephemeral: true });
+
+    try {
+      const updatedProfile = await updateBotGuildProfile(guild.id, {
+        avatarDataUri: resetLogo ? null : undefined,
+        imageUrl: resetLogo ? undefined : targetImageUrl || undefined,
+        nick: nicknameInput !== null ? nicknameInput : undefined,
+      });
+
+      const embed = new EmbedBuilder()
+        .setColor(0x5865f2)
+        .setTitle("🖼️ Server Bot Profile Updated")
+        .setThumbnail(updatedProfile.displayAvatarUrl)
+        .setDescription(
+          resetLogo
+            ? `✅ Reset **Paradox**'s logo in **${guild.name}** back to the default global avatar.`
+            : targetImageUrl
+            ? `✅ Updated **Paradox**'s profile picture in **${guild.name}**!`
+            : `✅ Updated **Paradox**'s nickname in **${guild.name}**!`
+        )
+        .addFields(
+          {
+            name: "Logo Status",
+            value: updatedProfile.hasCustomAvatar ? "Custom Server Logo" : "Default Global Logo",
+            inline: true,
+          },
+          {
+            name: "Server Nickname",
+            value: updatedProfile.nick || updatedProfile.username,
+            inline: true,
+          }
+        );
+
+      return interaction.editReply({ embeds: [embed] });
+    } catch (err: any) {
+      return interaction.editReply({
+        content: `❌ Failed to update server bot profile: ${err.message}`,
       });
     }
   }

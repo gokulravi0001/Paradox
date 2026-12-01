@@ -931,3 +931,174 @@ export async function optimizeVoiceChannelForCinema(
     maxTierBitrate,
   };
 }
+
+export interface BotGuildProfile {
+  id: string;
+  username: string;
+  nick: string | null;
+  guildAvatarHash: string | null;
+  globalAvatarHash: string | null;
+  guildAvatarUrl: string | null;
+  globalAvatarUrl: string;
+  displayAvatarUrl: string;
+  hasCustomAvatar: boolean;
+}
+
+function buildBotAvatarUrls(
+  guildId: string,
+  userId: string,
+  globalAvatarHash: string | null,
+  guildAvatarHash: string | null
+) {
+  const globalExt = globalAvatarHash?.startsWith("a_") ? "gif" : "png";
+  const globalAvatarUrl = globalAvatarHash
+    ? `https://cdn.discordapp.com/avatars/${userId}/${globalAvatarHash}.${globalExt}?size=256`
+    : `https://cdn.discordapp.com/embed/avatars/0.png`;
+
+  const guildExt = guildAvatarHash?.startsWith("a_") ? "gif" : "png";
+  const guildAvatarUrl = guildAvatarHash
+    ? `https://cdn.discordapp.com/guilds/${guildId}/users/${userId}/avatars/${guildAvatarHash}.${guildExt}?size=256`
+    : null;
+
+  return {
+    globalAvatarUrl,
+    guildAvatarUrl,
+    displayAvatarUrl: guildAvatarUrl || globalAvatarUrl,
+    hasCustomAvatar: Boolean(guildAvatarHash),
+  };
+}
+
+/**
+ * Fetch the bot's current member profile (nick & per-guild avatar) in a specific server
+ */
+export async function fetchBotGuildProfile(guildId: string): Promise<BotGuildProfile | null> {
+  const botToken = process.env.DISCORD_BOT_TOKEN;
+  if (!botToken || botToken.startsWith("dummy_")) {
+    return null;
+  }
+
+  try {
+    const res = await fetch(`${DISCORD_API_ENDPOINT}/guilds/${guildId}/members/@me`, {
+      headers: { Authorization: `Bot ${botToken}` },
+      cache: "no-store",
+    });
+
+    if (!res.ok) {
+      return null;
+    }
+
+    const member = await res.json();
+    const userId = member.user?.id || "";
+    const globalAvatarHash = member.user?.avatar || null;
+    const guildAvatarHash = member.avatar || null;
+    const urls = buildBotAvatarUrls(guildId, userId, globalAvatarHash, guildAvatarHash);
+
+    return {
+      id: userId,
+      username: member.user?.username || "Paradox",
+      nick: member.nick ?? null,
+      guildAvatarHash,
+      globalAvatarHash,
+      ...urls,
+    };
+  } catch (err) {
+    console.error(`[fetchBotGuildProfile] Exception:`, err);
+    return null;
+  }
+}
+
+/**
+ * Convert an HTTP(S) image URL to a Discord-compatible base64 Data URI
+ */
+async function imageUrlToDataUri(imageUrl: string): Promise<string> {
+  const parsed = new URL(imageUrl);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Only HTTP and HTTPS image URLs are supported.");
+  }
+
+  const res = await fetch(imageUrl, { cache: "no-store" });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch image from URL (HTTP ${res.status}).`);
+  }
+
+  const contentType = res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() || "";
+  if (!contentType.startsWith("image/")) {
+    throw new Error("The provided URL did not return a valid image file.");
+  }
+
+  const arrayBuffer = await res.arrayBuffer();
+  if (arrayBuffer.byteLength > 8 * 1024 * 1024) {
+    throw new Error("Image file is too large (max 8 MB for Discord avatars).");
+  }
+
+  const base64 = Buffer.from(arrayBuffer).toString("base64");
+  return `data:${contentType};base64,${base64}`;
+}
+
+/**
+ * Update the bot's per-server avatar (PFP) and/or nickname for a specific guild
+ * via Discord API v10 PATCH /guilds/{guildId}/members/@me
+ */
+export async function updateBotGuildProfile(
+  guildId: string,
+  options: {
+    avatarDataUri?: string | null;
+    imageUrl?: string;
+    nick?: string | null;
+  }
+): Promise<BotGuildProfile> {
+  const botToken = process.env.DISCORD_BOT_TOKEN;
+  if (!botToken || botToken.startsWith("dummy_")) {
+    throw new Error("Discord bot token is not configured.");
+  }
+
+  const payload: Record<string, string | null> = {};
+
+  if (options.avatarDataUri !== undefined) {
+    payload.avatar = options.avatarDataUri;
+  } else if (options.imageUrl) {
+    payload.avatar = await imageUrlToDataUri(options.imageUrl);
+  }
+
+  if (options.nick !== undefined) {
+    const trimmedNick = options.nick?.trim() || null;
+    if (trimmedNick && trimmedNick.length > 32) {
+      throw new Error("Server nickname must be 32 characters or fewer.");
+    }
+    payload.nick = trimmedNick;
+  }
+
+  if (Object.keys(payload).length === 0) {
+    throw new Error("No avatar or nickname changes were provided.");
+  }
+
+  const res = await fetch(`${DISCORD_API_ENDPOINT}/guilds/${guildId}/members/@me`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bot ${botToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({ message: res.statusText }));
+    console.error(`[updateBotGuildProfile] Discord error ${res.status}:`, errBody);
+    throw new Error(errBody.message || `Discord API rejected update (HTTP ${res.status}).`);
+  }
+
+  const updated = await res.json();
+  const userId = updated.user?.id || "";
+  const globalAvatarHash = updated.user?.avatar || null;
+  const guildAvatarHash = updated.avatar || null;
+  const urls = buildBotAvatarUrls(guildId, userId, globalAvatarHash, guildAvatarHash);
+
+  return {
+    id: userId,
+    username: updated.user?.username || "Paradox",
+    nick: updated.nick ?? null,
+    guildAvatarHash,
+    globalAvatarHash,
+    ...urls,
+  };
+}

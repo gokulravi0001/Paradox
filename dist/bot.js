@@ -1513,6 +1513,86 @@ async function optimizeVoiceChannelForCinema(channelId, options) {
     maxTierBitrate
   };
 }
+function buildBotAvatarUrls(guildId, userId, globalAvatarHash, guildAvatarHash) {
+  const globalExt = globalAvatarHash?.startsWith("a_") ? "gif" : "png";
+  const globalAvatarUrl = globalAvatarHash ? `https://cdn.discordapp.com/avatars/${userId}/${globalAvatarHash}.${globalExt}?size=256` : `https://cdn.discordapp.com/embed/avatars/0.png`;
+  const guildExt = guildAvatarHash?.startsWith("a_") ? "gif" : "png";
+  const guildAvatarUrl = guildAvatarHash ? `https://cdn.discordapp.com/guilds/${guildId}/users/${userId}/avatars/${guildAvatarHash}.${guildExt}?size=256` : null;
+  return {
+    globalAvatarUrl,
+    guildAvatarUrl,
+    displayAvatarUrl: guildAvatarUrl || globalAvatarUrl,
+    hasCustomAvatar: Boolean(guildAvatarHash)
+  };
+}
+async function imageUrlToDataUri(imageUrl) {
+  const parsed = new URL(imageUrl);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Only HTTP and HTTPS image URLs are supported.");
+  }
+  const res = await fetch(imageUrl, { cache: "no-store" });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch image from URL (HTTP ${res.status}).`);
+  }
+  const contentType = res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() || "";
+  if (!contentType.startsWith("image/")) {
+    throw new Error("The provided URL did not return a valid image file.");
+  }
+  const arrayBuffer = await res.arrayBuffer();
+  if (arrayBuffer.byteLength > 8 * 1024 * 1024) {
+    throw new Error("Image file is too large (max 8 MB for Discord avatars).");
+  }
+  const base64 = Buffer.from(arrayBuffer).toString("base64");
+  return `data:${contentType};base64,${base64}`;
+}
+async function updateBotGuildProfile(guildId, options) {
+  const botToken = process.env.DISCORD_BOT_TOKEN;
+  if (!botToken || botToken.startsWith("dummy_")) {
+    throw new Error("Discord bot token is not configured.");
+  }
+  const payload = {};
+  if (options.avatarDataUri !== void 0) {
+    payload.avatar = options.avatarDataUri;
+  } else if (options.imageUrl) {
+    payload.avatar = await imageUrlToDataUri(options.imageUrl);
+  }
+  if (options.nick !== void 0) {
+    const trimmedNick = options.nick?.trim() || null;
+    if (trimmedNick && trimmedNick.length > 32) {
+      throw new Error("Server nickname must be 32 characters or fewer.");
+    }
+    payload.nick = trimmedNick;
+  }
+  if (Object.keys(payload).length === 0) {
+    throw new Error("No avatar or nickname changes were provided.");
+  }
+  const res = await fetch(`${DISCORD_API_ENDPOINT}/guilds/${guildId}/members/@me`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bot ${botToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(payload)
+  });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({ message: res.statusText }));
+    console.error(`[updateBotGuildProfile] Discord error ${res.status}:`, errBody);
+    throw new Error(errBody.message || `Discord API rejected update (HTTP ${res.status}).`);
+  }
+  const updated = await res.json();
+  const userId = updated.user?.id || "";
+  const globalAvatarHash = updated.user?.avatar || null;
+  const guildAvatarHash = updated.avatar || null;
+  const urls = buildBotAvatarUrls(guildId, userId, globalAvatarHash, guildAvatarHash);
+  return {
+    id: userId,
+    username: updated.user?.username || "Paradox",
+    nick: updated.nick ?? null,
+    guildAvatarHash,
+    globalAvatarHash,
+    ...urls
+  };
+}
 
 // src/bot/commands/index.ts
 var SLASH_COMMANDS_DATA = [
@@ -1744,6 +1824,16 @@ var SLASH_COMMANDS_DATA = [
       { name: "128 kbps (Tier 1 High Definition)", value: 128e3 },
       { name: "96 kbps (Standard Server Maximum)", value: 96e3 }
     )
+  ),
+  // 13. Server-Specific Bot Avatar (PFP) & Nickname
+  new import_discord3.SlashCommandBuilder().setName("setpfp").setDescription("Change Paradox's profile picture (logo) or nickname for this specific server").setDefaultMemberPermissions(import_discord3.PermissionsBitField.Flags.ManageGuild).addAttachmentOption(
+    (opt) => opt.setName("image").setDescription("Upload a new logo image or GIF for this server")
+  ).addStringOption(
+    (opt) => opt.setName("image_url").setDescription("Direct image or GIF URL for Paradox's logo in this server")
+  ).addStringOption(
+    (opt) => opt.setName("nickname").setDescription("Optional server nickname for Paradox (leave blank to keep current)")
+  ).addBooleanOption(
+    (opt) => opt.setName("reset").setDescription("Reset Paradox's logo back to default in this server")
   )
 ];
 async function resolveMessageFromInput(channel, input) {
@@ -2661,6 +2751,52 @@ Type your event ideas, thoughts, and suggestions below, or click the **\u{1F4A1}
     } catch (err) {
       return interaction.editReply({
         content: `\u274C Failed to broadcast announcement: ${err.message}`
+      });
+    }
+  }
+  if (commandName === "setpfp") {
+    if (!isManager) {
+      return interaction.reply({
+        content: "\u26D4 You need **Manage Server** permissions to change Paradox's server logo.",
+        ephemeral: true
+      });
+    }
+    const imageAttachment = interaction.options.getAttachment("image");
+    const imageUrlInput = interaction.options.getString("image_url")?.trim() || null;
+    const nicknameInput = interaction.options.getString("nickname");
+    const resetLogo = interaction.options.getBoolean("reset") ?? false;
+    const targetImageUrl = imageAttachment?.url || imageUrlInput;
+    if (!resetLogo && !targetImageUrl && nicknameInput === null) {
+      return interaction.reply({
+        content: "\u26A0\uFE0F Please provide an `image`, an `image_url`, a `nickname`, or set `reset: True` to restore the default logo.",
+        ephemeral: true
+      });
+    }
+    await interaction.deferReply({ ephemeral: true });
+    try {
+      const updatedProfile = await updateBotGuildProfile(guild.id, {
+        avatarDataUri: resetLogo ? null : void 0,
+        imageUrl: resetLogo ? void 0 : targetImageUrl || void 0,
+        nick: nicknameInput !== null ? nicknameInput : void 0
+      });
+      const embed = new import_discord3.EmbedBuilder().setColor(5793266).setTitle("\u{1F5BC}\uFE0F Server Bot Profile Updated").setThumbnail(updatedProfile.displayAvatarUrl).setDescription(
+        resetLogo ? `\u2705 Reset **Paradox**'s logo in **${guild.name}** back to the default global avatar.` : targetImageUrl ? `\u2705 Updated **Paradox**'s profile picture in **${guild.name}**!` : `\u2705 Updated **Paradox**'s nickname in **${guild.name}**!`
+      ).addFields(
+        {
+          name: "Logo Status",
+          value: updatedProfile.hasCustomAvatar ? "Custom Server Logo" : "Default Global Logo",
+          inline: true
+        },
+        {
+          name: "Server Nickname",
+          value: updatedProfile.nick || updatedProfile.username,
+          inline: true
+        }
+      );
+      return interaction.editReply({ embeds: [embed] });
+    } catch (err) {
+      return interaction.editReply({
+        content: `\u274C Failed to update server bot profile: ${err.message}`
       });
     }
   }
