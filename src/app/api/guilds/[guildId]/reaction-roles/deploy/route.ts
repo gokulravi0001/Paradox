@@ -212,10 +212,10 @@ export async function POST(
         r.description && r.description.trim().length > 0
           ? ` — *${r.description.trim()}*`
           : "";
-      return `${displayEmoji} **${r.roleName}**${descPart}`;
+      return `${displayEmoji}\u2002**${r.roleName}**${descPart}`;
     };
 
-    // Arrange roles cleanly in 2 columns (2 roles per row) using paired inline fields
+    // Arrange roles cleanly in 2 columns (2 roles per row) with even vertical spacing
     const embedFields: Array<{ name: string; value: string; inline: boolean }> = [];
     if (showRoleFields && roles.length > 0) {
       if (roles.length === 1) {
@@ -237,8 +237,8 @@ export async function POST(
           let lBuf = "";
           let rBuf = "";
           for (let i = 0; i < Math.max(left.length, right.length); i++) {
-            const lNext = left[i] ? (lBuf ? `${lBuf}\n${left[i]}` : left[i]) : lBuf;
-            const rNext = right[i] ? (rBuf ? `${rBuf}\n${right[i]}` : right[i]) : rBuf;
+            const lNext = left[i] ? (lBuf ? `${lBuf}\n\n${left[i]}` : left[i]) : lBuf;
+            const rNext = right[i] ? (rBuf ? `${rBuf}\n\n${right[i]}` : right[i]) : rBuf;
 
             if (lNext.length > 980 || rNext.length > 980) {
               embedFields.push({ name: "\u200b", value: lBuf || "\u200b", inline: true });
@@ -270,9 +270,12 @@ export async function POST(
       footerText = "Paradox Visual Role Deck • Click to Remove Role";
     }
 
+    // Use H1 markdown heading in description so the title renders noticeably larger in Discord
+    const headingBlock = title ? `# ${title}` : "";
+    const fullDescription = [headingBlock, description?.trim()].filter(Boolean).join("\n\n");
+
     const embedPayload: Record<string, unknown> = {
-      title,
-      description: description || undefined,
+      description: fullDescription || undefined,
       color: embedColor,
       footer: {
         text: footerText,
