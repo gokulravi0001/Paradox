@@ -290,7 +290,10 @@ export async function POST(
     if (type === "REACTION") {
       for (const r of roles) {
         try {
-          const encodedEmoji = encodeURIComponent(r.emoji);
+          const parsed = parseEmojiForDiscord(r.emoji);
+          // Discord Reaction API requires name:id for custom emojis (without < > or a:)
+          const reactionIdentifier = parsed?.id ? `${parsed.name}:${parsed.id}` : r.emoji.trim();
+          const encodedEmoji = encodeURIComponent(reactionIdentifier);
           await fetch(
             `${DISCORD_API_ENDPOINT}/channels/${resolvedChannelId}/messages/${messageId}/reactions/${encodedEmoji}/@me`,
             {

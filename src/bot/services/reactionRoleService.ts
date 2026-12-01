@@ -20,6 +20,14 @@ export function normalizeEmoji(reaction: MessageReaction): string {
   return reaction.emoji.name || "";
 }
 
+export function getEmojiMatchCandidates(reaction: MessageReaction): string[] {
+  if (reaction.emoji.id && reaction.emoji.name) {
+    const nameId = `${reaction.emoji.name}:${reaction.emoji.id}`;
+    return [nameId, `<:${nameId}>`, `<a:${nameId}>`];
+  }
+  return [reaction.emoji.name || ""];
+}
+
 /**
  * Handle user adding a reaction
  */
@@ -33,7 +41,7 @@ export async function handleReactionAdd(
   const guild = message.guild;
   if (!guild) return { success: false, action: "skipped", error: "Not in a guild" };
 
-  const emojiKey = normalizeEmoji(reaction);
+  const emojiCandidates = getEmojiMatchCandidates(reaction);
 
   try {
     // 1. Find mapping in DB
@@ -41,7 +49,7 @@ export async function handleReactionAdd(
       where: {
         guildId: guild.id,
         messageId: message.id,
-        emoji: emojiKey,
+        emoji: { in: emojiCandidates },
       },
     });
 
@@ -111,14 +119,14 @@ export async function handleReactionRemove(
   const guild = message.guild;
   if (!guild) return { success: false, action: "skipped", error: "Not in a guild" };
 
-  const emojiKey = normalizeEmoji(reaction);
+  const emojiCandidates = getEmojiMatchCandidates(reaction);
 
   try {
     const mapping = await prisma.reactionRole.findFirst({
       where: {
         guildId: guild.id,
         messageId: message.id,
-        emoji: emojiKey,
+        emoji: { in: emojiCandidates },
       },
     });
 

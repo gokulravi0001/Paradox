@@ -4414,24 +4414,25 @@ ${linksList}`;
 }
 
 // src/bot/services/reactionRoleService.ts
-function normalizeEmoji(reaction) {
-  if (reaction.emoji.id) {
-    return `${reaction.emoji.name}:${reaction.emoji.id}`;
+function getEmojiMatchCandidates(reaction) {
+  if (reaction.emoji.id && reaction.emoji.name) {
+    const nameId = `${reaction.emoji.name}:${reaction.emoji.id}`;
+    return [nameId, `<:${nameId}>`, `<a:${nameId}>`];
   }
-  return reaction.emoji.name || "";
+  return [reaction.emoji.name || ""];
 }
 async function handleReactionAdd(reaction, user) {
   if (user.bot) return { success: false, action: "skipped", error: "User is bot" };
   const message = reaction.message;
   const guild = message.guild;
   if (!guild) return { success: false, action: "skipped", error: "Not in a guild" };
-  const emojiKey = normalizeEmoji(reaction);
+  const emojiCandidates = getEmojiMatchCandidates(reaction);
   try {
     const mapping = await prisma.reactionRole.findFirst({
       where: {
         guildId: guild.id,
         messageId: message.id,
-        emoji: emojiKey
+        emoji: { in: emojiCandidates }
       }
     });
     if (!mapping) {
@@ -4480,13 +4481,13 @@ async function handleReactionRemove(reaction, user) {
   const message = reaction.message;
   const guild = message.guild;
   if (!guild) return { success: false, action: "skipped", error: "Not in a guild" };
-  const emojiKey = normalizeEmoji(reaction);
+  const emojiCandidates = getEmojiMatchCandidates(reaction);
   try {
     const mapping = await prisma.reactionRole.findFirst({
       where: {
         guildId: guild.id,
         messageId: message.id,
-        emoji: emojiKey
+        emoji: { in: emojiCandidates }
       }
     });
     if (!mapping) return { success: false, action: "skipped", error: "No mapping found" };

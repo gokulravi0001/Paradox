@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import { ChannelSelect, DiscordChannelItem } from "@/components/ui/ChannelSelect";
 import { RoleSelect, DiscordRoleItem } from "@/components/ui/RoleSelect";
+import { EmojiPicker, GuildEmojiItem, renderEmojiVisual } from "@/components/ui/EmojiPicker";
 import { QuickTagsBar } from "@/components/ui/QuickTagsBar";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { ToastContainer, ToastMessage } from "@/components/ui/Toast";
@@ -88,6 +89,7 @@ export default function ReactionRolesPage() {
   // Server Data
   const [channels, setChannels] = useState<DiscordChannelItem[]>([]);
   const [roles, setRoles] = useState<DiscordRoleItem[]>([]);
+  const [guildEmojis, setGuildEmojis] = useState<GuildEmojiItem[]>([]);
   const [reactionRoles, setReactionRoles] = useState<ReactionRoleItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -167,10 +169,11 @@ export default function ReactionRolesPage() {
   async function loadData() {
     try {
       setRefreshing(true);
-      const [channelsRes, rolesRes, rrRes] = await Promise.all([
+      const [channelsRes, rolesRes, rrRes, emojisRes] = await Promise.all([
         fetch(`/api/guilds/${guildId}/channels`),
         fetch(`/api/guilds/${guildId}/roles`),
         fetch(`/api/guilds/${guildId}/reaction-roles`),
+        fetch(`/api/guilds/${guildId}/emojis`),
       ]);
 
       if (channelsRes.ok) {
@@ -184,6 +187,10 @@ export default function ReactionRolesPage() {
       if (rrRes.ok) {
         const rrJson = await rrRes.json();
         setReactionRoles(rrJson.reactionRoles || []);
+      }
+      if (emojisRes.ok) {
+        const eJson = await emojisRes.json();
+        setGuildEmojis(eJson.emojis || []);
       }
     } catch (err) {
       console.error(err);
@@ -1289,17 +1296,17 @@ export default function ReactionRolesPage() {
                             />
                           </div>
 
-                          {/* Emoji Input */}
+                          {/* Emoji Picker (Server Custom + Standard) */}
                           <div className="sm:col-span-4">
                             <label className="text-[11px] font-semibold text-zinc-400 mb-1 block">
-                              Emoji
+                              Emoji (Server Custom or Standard)
                             </label>
-                            <input
-                              type="text"
+                            <EmojiPicker
                               value={roleItem.emoji}
-                              onChange={(e) => handleUpdateRole(index, { emoji: e.target.value })}
-                              placeholder="⭐ or :fire:"
-                              className="w-full px-3.5 py-2.5 rounded-xl bg-discord-dark border border-white/10 text-white text-sm focus:outline-none focus:border-discord-blurple"
+                              onChange={(emoji) => handleUpdateRole(index, { emoji })}
+                              guildEmojis={guildEmojis}
+                              onRefreshEmojis={loadData}
+                              refreshing={refreshing}
                             />
                           </div>
                         </div>
@@ -1502,7 +1509,7 @@ export default function ReactionRolesPage() {
                               r.buttonStyle
                             )}`}
                           >
-                            <span>{r.emoji || "⭐"}</span>
+                            {renderEmojiVisual(r.emoji || "⭐", "w-4 h-4")}
                             <span className="truncate">{r.roleName || `Role ${i + 1}`}</span>
                           </div>
                         ))}
@@ -1525,7 +1532,7 @@ export default function ReactionRolesPage() {
                             key={i}
                             className="px-2.5 py-1 rounded-lg bg-[#2B2D31] hover:bg-[#35373C] border border-[#3F4147] text-xs font-medium flex items-center gap-1.5 select-none text-zinc-300"
                           >
-                            <span>{r.emoji || "⭐"}</span>
+                            {renderEmojiVisual(r.emoji || "⭐", "w-4 h-4")}
                             <span className="text-[11px] text-[#949BA4]">1</span>
                           </div>
                         ))}
@@ -1730,15 +1737,14 @@ export default function ReactionRolesPage() {
                           key={idx}
                           className="p-3.5 rounded-xl bg-discord-dark/70 border border-white/10 flex flex-col sm:flex-row items-center gap-2.5"
                         >
-                          <div className="w-full sm:w-16">
-                            <input
-                              type="text"
+                          <div className="w-full sm:w-36">
+                            <EmojiPicker
                               value={r.emoji}
-                              onChange={(e) =>
-                                handleUpdateEditRole(idx, { emoji: e.target.value })
-                              }
-                              placeholder="⭐"
-                              className="w-full px-2.5 py-2 rounded-lg bg-discord-dark border border-white/10 text-center text-white text-xs"
+                              onChange={(emoji) => handleUpdateEditRole(idx, { emoji })}
+                              guildEmojis={guildEmojis}
+                              onRefreshEmojis={loadData}
+                              refreshing={refreshing}
+                              compact
                             />
                           </div>
 
@@ -1848,7 +1854,7 @@ export default function ReactionRolesPage() {
                             r.buttonStyle
                           )}`}
                         >
-                          <span>{r.emoji}</span>
+                          {renderEmojiVisual(r.emoji, "w-4 h-4")}
                           <span className="truncate">{r.roleName || `Role ${i + 1}`}</span>
                         </div>
                       ))}
@@ -2077,7 +2083,7 @@ export default function ReactionRolesPage() {
                                 borderLeftWidth: matchingRole?.color ? "3px" : undefined,
                               }}
                             >
-                              <span>{r.emoji}</span>
+                              {renderEmojiVisual(r.emoji, "w-4 h-4")}
                               <span className="font-medium">{r.roleName}</span>
                             </span>
                           );
