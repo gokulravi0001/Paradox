@@ -177,18 +177,89 @@ export async function POST(
       }
     }
 
-    // 2. Build the Visual Embed
+    // 2. Resolve Guild Custom Emojis & Build 2-Per-Row Visual Embed
+    const guildEmojisById = new Map<string, GuildEmojiMeta>();
+    const guildEmojisByName = new Map<string, GuildEmojiMeta>();
+    try {
+      const emojiRes = await fetch(`${DISCORD_API_ENDPOINT}/guilds/${guildId}/emojis`, {
+        headers: { Authorization: `Bot ${botToken}` },
+        cache: "no-store",
+      });
+      if (emojiRes.ok) {
+        const rawEmojis = await emojiRes.json();
+        if (Array.isArray(rawEmojis)) {
+          for (const e of rawEmojis) {
+            if (e?.id && e?.name) {
+              const meta = { id: e.id, name: e.name, animated: Boolean(e.animated) };
+              guildEmojisById.set(e.id, meta);
+              guildEmojisByName.set(e.name.toLowerCase(), meta);
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: fallback parsing still works
+    }
+
     const embedColor = parseInt(color.replace("#", ""), 16);
 
-    // If showRoleFields is true, include the role fields.
-    // If r.description is empty, use invisible zero-width space "\u200b" so Discord doesn't show any repetitive subtitle!
-    const embedFields = showRoleFields
-      ? roles.map((r) => ({
-          name: `${r.emoji} ${r.roleName}`,
-          value: r.description && r.description.trim().length > 0 ? r.description.trim() : "\u200b",
+    const formatRoleLine = (r: (typeof roles)[number]) => {
+      const parsed = parseEmojiForDiscord(r.emoji, guildEmojisById, guildEmojisByName);
+      const displayEmoji = parsed?.id
+        ? `<${parsed.animated ? "a" : ""}:${parsed.name}:${parsed.id}>`
+        : r.emoji;
+      const descPart =
+        r.description && r.description.trim().length > 0
+          ? ` — *${r.description.trim()}*`
+          : "";
+      return `${displayEmoji} **${r.roleName}**${descPart}`;
+    };
+
+    // Arrange roles cleanly in 2 columns (2 roles per row) using paired inline fields
+    const embedFields: Array<{ name: string; value: string; inline: boolean }> = [];
+    if (showRoleFields && roles.length > 0) {
+      if (roles.length === 1) {
+        embedFields.push({
+          name: "\u200b",
+          value: formatRoleLine(roles[0]),
           inline: true,
-        }))
-      : [];
+        });
+      } else {
+        const leftLines: string[] = [];
+        const rightLines: string[] = [];
+        roles.forEach((r, idx) => {
+          if (idx % 2 === 0) leftLines.push(formatRoleLine(r));
+          else rightLines.push(formatRoleLine(r));
+        });
+
+        // Chunk into pairs if lines exceed Discord's 1024-char field limit
+        const chunkPair = (left: string[], right: string[]) => {
+          let lBuf = "";
+          let rBuf = "";
+          for (let i = 0; i < Math.max(left.length, right.length); i++) {
+            const lNext = left[i] ? (lBuf ? `${lBuf}\n${left[i]}` : left[i]) : lBuf;
+            const rNext = right[i] ? (rBuf ? `${rBuf}\n${right[i]}` : right[i]) : rBuf;
+
+            if (lNext.length > 980 || rNext.length > 980) {
+              embedFields.push({ name: "\u200b", value: lBuf || "\u200b", inline: true });
+              embedFields.push({ name: "\u200b", value: rBuf || "\u200b", inline: true });
+              embedFields.push({ name: "\u200b", value: "\u200b", inline: false });
+              lBuf = left[i] || "";
+              rBuf = right[i] || "";
+            } else {
+              lBuf = lNext;
+              rBuf = rNext;
+            }
+          }
+          if (lBuf || rBuf) {
+            embedFields.push({ name: "\u200b", value: lBuf || "\u200b", inline: true });
+            embedFields.push({ name: "\u200b", value: rBuf || "\u200b", inline: true });
+          }
+        };
+
+        chunkPair(leftLines, rightLines);
+      }
+    }
 
     let footerText = "Paradox Visual Role Deck • Click to Claim or Remove";
     if (mode === "UNIQUE") {
@@ -217,30 +288,7 @@ export async function POST(
       embedPayload.image = { url: bannerUrl };
     }
 
-    // 3. Build Components (Buttons or Select Menu) & Resolve Guild Custom Emojis
-    const guildEmojisById = new Map<string, GuildEmojiMeta>();
-    const guildEmojisByName = new Map<string, GuildEmojiMeta>();
-    try {
-      const emojiRes = await fetch(`${DISCORD_API_ENDPOINT}/guilds/${guildId}/emojis`, {
-        headers: { Authorization: `Bot ${botToken}` },
-        cache: "no-store",
-      });
-      if (emojiRes.ok) {
-        const rawEmojis = await emojiRes.json();
-        if (Array.isArray(rawEmojis)) {
-          for (const e of rawEmojis) {
-            if (e?.id && e?.name) {
-              const meta = { id: e.id, name: e.name, animated: Boolean(e.animated) };
-              guildEmojisById.set(e.id, meta);
-              guildEmojisByName.set(e.name.toLowerCase(), meta);
-            }
-          }
-        }
-      }
-    } catch {
-      // Non-fatal: fallback parsing still works
-    }
-
+    // 3. Build Components (Buttons or Select Menu)
     const components: any[] = [];
 
     if (type === "BUTTON") {
