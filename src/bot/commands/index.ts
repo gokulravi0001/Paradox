@@ -31,6 +31,9 @@ import {
   createDiscordActivityInvite,
   optimizeVoiceChannelForCinema,
   updateBotGuildProfile,
+  createGuildRoleWithStyle,
+  parseRoleColorInt,
+  RoleStyle,
 } from "@/lib/discord";
 
 export const SLASH_COMMANDS_DATA = [
@@ -487,6 +490,51 @@ export const SLASH_COMMANDS_DATA = [
     )
     .addBooleanOption((opt) =>
       opt.setName("reset").setDescription("Reset Paradox's logo back to default in this server")
+    ),
+
+  // 14. Create Styled Role (Solid, 2-Color Gradient, Holographic + Role Icon)
+  new SlashCommandBuilder()
+    .setName("makerole")
+    .setDescription("Create a new server role with Solid, 2-Color Gradient, or Holographic style and optional icon")
+    .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageRoles)
+    .addStringOption((opt) =>
+      opt.setName("name").setDescription("Name of the role to create").setRequired(true)
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("style")
+        .setDescription("Role color style")
+        .setRequired(true)
+        .addChoices(
+          { name: "🎨 Solid (Single Color)", value: "SOLID" },
+          { name: "🌈 Gradient (2 Colors)", value: "GRADIENT" },
+          { name: "✨ Holographic (Iridescent)", value: "HOLOGRAPHIC" }
+        )
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("color")
+        .setDescription("Primary hex color or name (e.g. #FF5733, blurple, gold, pink, cyan)")
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("color2")
+        .setDescription("Second hex color or name for Gradient style (e.g. #5865F2, purple, blue)")
+    )
+    .addAttachmentOption((opt) =>
+      opt.setName("image").setDescription("Role icon image (PNG/JPG/WEBP/GIF — requires Boost Level 2)")
+    )
+    .addStringOption((opt) =>
+      opt.setName("image_url").setDescription("Direct image URL for role icon (requires Boost Level 2)")
+    )
+    .addStringOption((opt) =>
+      opt.setName("unicode_emoji").setDescription("Optional unicode emoji for role icon (e.g. 👑)")
+    )
+    .addBooleanOption((opt) =>
+      opt.setName("hoist").setDescription("Display role members separately in the member list")
+    )
+    .addBooleanOption((opt) =>
+      opt.setName("mentionable").setDescription("Allow anyone to @mention this role")
     ),
 ];
 
@@ -1743,6 +1791,116 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
     } catch (err: any) {
       return interaction.editReply({
         content: `❌ Failed to update server bot profile: ${err.message}`,
+      });
+    }
+  }
+
+  // /makerole (Create Role with Style, 2 Colors, and Icon)
+  if (commandName === "makerole") {
+    const canManageRoles =
+      memberPermissions?.has(PermissionsBitField.Flags.ManageRoles) ||
+      memberPermissions?.has(PermissionsBitField.Flags.Administrator);
+
+    if (!canManageRoles) {
+      return interaction.reply({
+        content: "⛔ You need **Manage Roles** permissions to create roles.",
+        ephemeral: true,
+      });
+    }
+
+    const roleName = interaction.options.getString("name", true).trim();
+    const roleStyle = (interaction.options.getString("style", true) as RoleStyle) || "SOLID";
+    const color1Input = interaction.options.getString("color");
+    const color2Input = interaction.options.getString("color2");
+    const imageAttachment = interaction.options.getAttachment("image");
+    const imageUrlInput = interaction.options.getString("image_url")?.trim() || null;
+    const unicodeEmoji = interaction.options.getString("unicode_emoji")?.trim() || null;
+    const hoist = interaction.options.getBoolean("hoist") ?? false;
+    const mentionable = interaction.options.getBoolean("mentionable") ?? false;
+
+    const primaryColor = parseRoleColorInt(color1Input) ?? 0x5865f2;
+    const secondaryColor =
+      roleStyle === "GRADIENT"
+        ? parseRoleColorInt(color2Input) ?? 0xeb459e
+        : null;
+
+    if (color1Input && parseRoleColorInt(color1Input) === null) {
+      return interaction.reply({
+        content: `❌ Invalid primary color \`${color1Input}\`. Use a hex code like \`#FF5733\` or a color name like \`red\`, \`blue\`, \`gold\`, \`purple\`, \`pink\`, \`cyan\`, \`green\`.`,
+        ephemeral: true,
+      });
+    }
+
+    if (roleStyle === "GRADIENT" && color2Input && parseRoleColorInt(color2Input) === null) {
+      return interaction.reply({
+        content: `❌ Invalid second color \`${color2Input}\`. Use a hex code like \`#5865F2\` or a color name like \`purple\`, \`blue\`, \`gold\`.`,
+        ephemeral: true,
+      });
+    }
+
+    await interaction.deferReply({ ephemeral: true });
+
+    try {
+      const { role, warnings } = await createGuildRoleWithStyle(guild.id, {
+        name: roleName,
+        style: roleStyle,
+        primaryColor,
+        secondaryColor,
+        iconUrl: imageAttachment?.url || imageUrlInput,
+        unicodeEmoji,
+        hoist,
+        mentionable,
+      });
+
+      const hex1 = `#${primaryColor.toString(16).padStart(6, "0").toUpperCase()}`;
+      const hex2 =
+        secondaryColor !== null
+          ? `#${secondaryColor.toString(16).padStart(6, "0").toUpperCase()}`
+          : null;
+
+      const embed = new EmbedBuilder()
+        .setColor(role.color || primaryColor)
+        .setTitle(`✅ Role Created: @${role.name}`)
+        .setDescription(`Successfully created <@&${role.id}> in **${guild.name}**!`)
+        .addFields(
+          {
+            name: "Style",
+            value:
+              roleStyle === "GRADIENT"
+                ? "🌈 Gradient (2 Colors)"
+                : roleStyle === "HOLOGRAPHIC"
+                ? "✨ Holographic"
+                : "🎨 Solid",
+            inline: true,
+          },
+          {
+            name: "Colors",
+            value:
+              roleStyle === "HOLOGRAPHIC"
+                ? "Iridescent Preset"
+                : hex2
+                ? `${hex1} → ${hex2}`
+                : hex1,
+            inline: true,
+          },
+          {
+            name: "Settings",
+            value: `Hoisted: ${hoist ? "Yes" : "No"} • Mentionable: ${mentionable ? "Yes" : "No"}`,
+            inline: true,
+          }
+        );
+
+      if (warnings.length > 0) {
+        embed.addFields({
+          name: "⚠️ Discord Server Notes",
+          value: warnings.map((w) => `• ${w}`).join("\n"),
+        });
+      }
+
+      return interaction.editReply({ embeds: [embed] });
+    } catch (err: any) {
+      return interaction.editReply({
+        content: `❌ Failed to create role: ${err.message}`,
       });
     }
   }

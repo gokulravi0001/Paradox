@@ -1102,3 +1102,169 @@ export async function updateBotGuildProfile(
     ...urls,
   };
 }
+
+export type RoleStyle = "SOLID" | "GRADIENT" | "HOLOGRAPHIC";
+
+const ROLE_COLOR_PRESETS: Record<string, number> = {
+  red: 0xed4245,
+  crimson: 0xdc143c,
+  orange: 0xf97316,
+  gold: 0xfee75c,
+  yellow: 0xfacc15,
+  green: 0x57f287,
+  emerald: 0x10b981,
+  cyan: 0x06b6d4,
+  teal: 0x14b8a6,
+  blue: 0x3b82f6,
+  blurple: 0x5865f2,
+  indigo: 0x6366f1,
+  purple: 0xa855f7,
+  violet: 0x8b5cf6,
+  pink: 0xeb459e,
+  magenta: 0xd946ef,
+  white: 0xffffff,
+  silver: 0x99aab5,
+  black: 0x010101,
+};
+
+export function parseRoleColorInt(input?: string | null): number | null {
+  if (!input) return null;
+  const trimmed = input.trim().toLowerCase();
+  if (ROLE_COLOR_PRESETS[trimmed] !== undefined) {
+    return ROLE_COLOR_PRESETS[trimmed];
+  }
+  const hex = trimmed.replace(/^#/, "");
+  if (/^[0-9a-f]{6}$/i.test(hex)) {
+    return parseInt(hex, 16);
+  }
+  return null;
+}
+
+export interface CreateStyledRoleResult {
+  role: {
+    id: string;
+    name: string;
+    color: number;
+    colors?: {
+      primary_color: number;
+      secondary_color?: number | null;
+      tertiary_color?: number | null;
+    } | null;
+    icon?: string | null;
+    unicode_emoji?: string | null;
+  };
+  warnings: string[];
+}
+
+/**
+ * Create a Discord role with support for Solid, 2-Color Gradient, or Holographic styles + Role Icon
+ */
+export async function createGuildRoleWithStyle(
+  guildId: string,
+  options: {
+    name: string;
+    style: RoleStyle;
+    primaryColor: number;
+    secondaryColor?: number | null;
+    iconUrl?: string | null;
+    unicodeEmoji?: string | null;
+    hoist?: boolean;
+    mentionable?: boolean;
+  }
+): Promise<CreateStyledRoleResult> {
+  const botToken = process.env.DISCORD_BOT_TOKEN;
+  if (!botToken || botToken.startsWith("dummy_")) {
+    throw new Error("Discord bot token is not configured.");
+  }
+
+  const warnings: string[] = [];
+  let iconDataUri: string | null = null;
+
+  if (options.iconUrl) {
+    try {
+      iconDataUri = await imageUrlToDataUri(options.iconUrl);
+    } catch (err: any) {
+      warnings.push(`Could not load role image: ${err.message}`);
+    }
+  }
+
+  const buildPayload = (includeEnhancedColors: boolean, includeIcon: boolean) => {
+    const body: Record<string, unknown> = {
+      name: options.name.slice(0, 100),
+      color: options.primaryColor,
+      hoist: Boolean(options.hoist),
+      mentionable: Boolean(options.mentionable),
+    };
+
+    if (includeEnhancedColors) {
+      if (options.style === "GRADIENT") {
+        body.colors = {
+          primary_color: options.primaryColor,
+          secondary_color: options.secondaryColor ?? options.primaryColor,
+        };
+      } else if (options.style === "HOLOGRAPHIC") {
+        // Discord's official holographic role color preset
+        body.colors = {
+          primary_color: 11127295,
+          secondary_color: 16759788,
+          tertiary_color: 16761760,
+        };
+        body.color = 11127295;
+      } else {
+        body.colors = {
+          primary_color: options.primaryColor,
+        };
+      }
+    }
+
+    if (includeIcon && iconDataUri) {
+      body.icon = iconDataUri;
+    } else if (includeIcon && options.unicodeEmoji) {
+      body.unicode_emoji = options.unicodeEmoji;
+    }
+
+    return body;
+  };
+
+  let useEnhancedColors = options.style !== "SOLID";
+  let useIcon = Boolean(iconDataUri || options.unicodeEmoji);
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await fetch(`${DISCORD_API_ENDPOINT}/guilds/${guildId}/roles`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bot ${botToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(buildPayload(useEnhancedColors, useIcon)),
+    });
+
+    if (res.ok) {
+      const role = await res.json();
+      return { role, warnings };
+    }
+
+    const errBody = await res.json().catch(() => ({ message: res.statusText }));
+    const errText = JSON.stringify(errBody).toLowerCase();
+
+    if (useEnhancedColors && (errText.includes("colors") || errText.includes("enhanced") || res.status === 400 || res.status === 403)) {
+      useEnhancedColors = false;
+      warnings.push(
+        "This server does not have Discord's Enhanced Role Styles (Gradient/Holographic) unlocked, so the role was created with the primary solid color."
+      );
+      continue;
+    }
+
+    if (useIcon && (errText.includes("icon") || errText.includes("unicode_emoji") || errText.includes("boost") || res.status === 400 || res.status === 403)) {
+      useIcon = false;
+      warnings.push(
+        "Role icons/emojis require Server Boost Level 2 (ROLE_ICONS) on Discord, so the role was created without an icon."
+      );
+      continue;
+    }
+
+    throw new Error(errBody.message || `Discord API failed to create role (HTTP ${res.status}).`);
+  }
+
+  throw new Error("Failed to create role after fallback attempts.");
+}
