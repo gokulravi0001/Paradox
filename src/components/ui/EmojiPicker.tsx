@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { Smile, ChevronDown, RefreshCw, Search } from "lucide-react";
+import { ChevronDown, RefreshCw, Search } from "lucide-react";
 
 export interface GuildEmojiItem {
   id: string;
@@ -17,33 +17,47 @@ const STANDARD_EMOJIS = [
   "🎉", "🔔", "📢", "💬", "✅", "🌙", "☀️", "🌸",
 ];
 
+function CustomEmojiImage({ id, alt, animated, sizeClass }: { id: string; alt: string; animated?: boolean; sizeClass: string }) {
+  const [src, setSrc] = useState(
+    `https://cdn.discordapp.com/emojis/${id}.${animated ? "gif" : "png"}?size=64`
+  );
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt={alt}
+      onError={() => {
+        if (src.includes(".png")) {
+          setSrc(`https://cdn.discordapp.com/emojis/${id}.gif?size=64`);
+        }
+      }}
+      className={`${sizeClass} object-contain inline-block flex-shrink-0`}
+    />
+  );
+}
+
 export function renderEmojiVisual(value: string, sizeClass = "w-5 h-5") {
   const trimmed = (value || "").trim();
   const customMatch = trimmed.match(/^<(a?):([a-zA-Z0-9_]+):([0-9]+)>$/);
   if (customMatch) {
-    const ext = customMatch[1] === "a" ? "gif" : "png";
-    const id = customMatch[3];
     return (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img
-        src={`https://cdn.discordapp.com/emojis/${id}.${ext}?size=64`}
+      <CustomEmojiImage
+        id={customMatch[3]}
         alt={customMatch[2]}
-        className={`${sizeClass} object-contain inline-block`}
+        animated={customMatch[1] === "a"}
+        sizeClass={sizeClass}
       />
     );
   }
 
   const nameIdMatch = trimmed.match(/^([a-zA-Z0-9_]+):([0-9]+)$/);
   if (nameIdMatch) {
-    const id = nameIdMatch[2];
-    return (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img
-        src={`https://cdn.discordapp.com/emojis/${id}.png?size=64`}
-        alt={nameIdMatch[1]}
-        className={`${sizeClass} object-contain inline-block`}
-      />
-    );
+    return <CustomEmojiImage id={nameIdMatch[2]} alt={nameIdMatch[1]} sizeClass={sizeClass} />;
+  }
+
+  if (/^\d{17,21}$/.test(trimmed)) {
+    return <CustomEmojiImage id={trimmed} alt="custom emoji" sizeClass={sizeClass} />;
   }
 
   return <span className="text-base leading-none">{trimmed || "⭐"}</span>;
@@ -77,24 +91,29 @@ export function EmojiPicker({
   return (
     <div className="relative">
       <div className="flex items-center gap-1.5">
+        {/* Live Preview + Direct Input for Emoji or Emoji ID */}
+        <div className="flex-1 flex items-center gap-2 px-2.5 py-2 rounded-xl bg-discord-dark border border-white/10 focus-within:border-discord-blurple transition">
+          <div className="flex items-center justify-center w-5 h-5 flex-shrink-0">
+            {renderEmojiVisual(value, "w-5 h-5")}
+          </div>
+          <input
+            type="text"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={compact ? "Emoji or ID" : "Emoji or Emoji ID (e.g. 123456789...)"}
+            className="w-full bg-transparent text-xs text-white placeholder-zinc-500 focus:outline-none font-mono"
+          />
+        </div>
+
+        {/* Picker Dropdown Toggle */}
         <button
           type="button"
           onClick={() => setIsOpen((prev) => !prev)}
-          className={`flex items-center justify-between gap-2 rounded-xl bg-discord-dark border border-white/10 hover:border-white/20 text-white transition cursor-pointer ${
-            compact ? "px-2.5 py-2 w-full" : "px-3 py-2.5 w-full"
-          }`}
-          title="Pick a Server Custom Emoji or Standard Emoji"
+          className="p-2.5 rounded-xl bg-discord-dark border border-white/10 hover:border-white/20 text-zinc-300 hover:text-white transition cursor-pointer flex-shrink-0"
+          title="Browse Server Custom Emojis"
         >
-          <div className="flex items-center gap-2 truncate">
-            {renderEmojiVisual(value, "w-5 h-5")}
-            {!compact && (
-              <span className="text-xs text-zinc-300 truncate font-mono">
-                {value.startsWith("<") ? value.split(":")[1] : value || "Select"}
-              </span>
-            )}
-          </div>
           <ChevronDown
-            className={`w-3.5 h-3.5 text-zinc-400 flex-shrink-0 transition-transform ${
+            className={`w-4 h-4 transition-transform ${
               isOpen ? "rotate-180 text-discord-blurple" : ""
             }`}
           />
@@ -130,20 +149,6 @@ export function EmojiPicker({
               )}
             </div>
 
-            {/* Direct Input */}
-            <div>
-              <label className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1 block">
-                Or type/paste any emoji or &lt;:name:id&gt;
-              </label>
-              <input
-                type="text"
-                value={value}
-                onChange={(e) => onChange(e.target.value)}
-                placeholder="⭐ or <:custom:123456789>"
-                className="w-full px-2.5 py-1.5 rounded-lg bg-discord-dark border border-white/10 text-xs text-white focus:outline-none focus:border-discord-blurple"
-              />
-            </div>
-
             {/* Server Custom Emojis */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
@@ -151,10 +156,8 @@ export function EmojiPicker({
               </div>
 
               {filteredGuildEmojis.length === 0 ? (
-                <p className="text-[11px] text-zinc-500 py-2 text-center bg-discord-dark/50 rounded-lg border border-white/5">
-                  {guildEmojis.length === 0
-                    ? "No custom emojis found in this server."
-                    : "No matching custom emojis."}
+                <p className="text-[11px] text-zinc-500 py-2 px-2 text-center bg-discord-dark/50 rounded-lg border border-white/5">
+                  No custom emojis loaded. You can paste any Emoji ID directly into the box!
                 </p>
               ) : (
                 <div className="grid grid-cols-7 gap-1 max-h-36 overflow-y-auto p-1 bg-discord-dark/60 rounded-lg border border-white/5">
@@ -162,13 +165,15 @@ export function EmojiPicker({
                     <button
                       key={emoji.id}
                       type="button"
-                      title={`:${emoji.name}:`}
+                      title={`:${emoji.name}: (${emoji.id})`}
                       onClick={() => {
                         onChange(emoji.tag);
                         setIsOpen(false);
                       }}
                       className={`p-1.5 rounded-lg hover:bg-white/10 transition flex items-center justify-center ${
-                        value === emoji.tag ? "bg-discord-blurple/30 ring-1 ring-discord-blurple" : ""
+                        value === emoji.tag || value === emoji.id
+                          ? "bg-discord-blurple/30 ring-1 ring-discord-blurple"
+                          : ""
                       }`}
                     >
                       {/* eslint-disable-next-line @next/next/no-img-element */}

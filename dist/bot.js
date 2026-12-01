@@ -4415,9 +4415,13 @@ ${linksList}`;
 
 // src/bot/services/reactionRoleService.ts
 function getEmojiMatchCandidates(reaction) {
-  if (reaction.emoji.id && reaction.emoji.name) {
-    const nameId = `${reaction.emoji.name}:${reaction.emoji.id}`;
-    return [nameId, `<:${nameId}>`, `<a:${nameId}>`];
+  if (reaction.emoji.id) {
+    const id = reaction.emoji.id;
+    if (reaction.emoji.name) {
+      const nameId = `${reaction.emoji.name}:${id}`;
+      return [nameId, `<:${nameId}>`, `<a:${nameId}>`, id];
+    }
+    return [id];
   }
   return [reaction.emoji.name || ""];
 }

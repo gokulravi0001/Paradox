@@ -8,19 +8,58 @@ export const dynamic = "force-dynamic";
 
 const DISCORD_API_ENDPOINT = "https://discord.com/api/v10";
 
-function parseEmojiForDiscord(rawEmoji: string): { name: string; id?: string } | undefined {
+interface GuildEmojiMeta {
+  id: string;
+  name: string;
+  animated: boolean;
+}
+
+function parseEmojiForDiscord(
+  rawEmoji: string,
+  guildEmojisById?: Map<string, GuildEmojiMeta>,
+  guildEmojisByName?: Map<string, GuildEmojiMeta>
+): { name: string; id?: string; animated?: boolean } | undefined {
   if (!rawEmoji) return undefined;
   const trimmed = rawEmoji.trim();
 
-  // Custom emoji format: <:name:id> or <a:name:id> or name:id
-  const customMatch = trimmed.match(/^<a?:([a-zA-Z0-9_]+):([0-9]+)>$/);
+  // Custom emoji format: <:name:id> or <a:name:id>
+  const customMatch = trimmed.match(/^<(a?):([a-zA-Z0-9_]+):([0-9]+)>$/);
   if (customMatch) {
-    return { name: customMatch[1], id: customMatch[2] };
+    return {
+      name: customMatch[2],
+      id: customMatch[3],
+      animated: customMatch[1] === "a",
+    };
   }
 
+  // Format: name:id
   const nameIdMatch = trimmed.match(/^([a-zA-Z0-9_]+):([0-9]+)$/);
   if (nameIdMatch) {
-    return { name: nameIdMatch[1], id: nameIdMatch[2] };
+    const meta = guildEmojisById?.get(nameIdMatch[2]);
+    return {
+      name: nameIdMatch[1],
+      id: nameIdMatch[2],
+      animated: meta?.animated,
+    };
+  }
+
+  // Raw numeric Discord Emoji ID (e.g. 1234567890123456789)
+  if (/^\d{17,21}$/.test(trimmed)) {
+    const meta = guildEmojisById?.get(trimmed);
+    return {
+      name: meta?.name || "emoji",
+      id: trimmed,
+      animated: meta?.animated,
+    };
+  }
+
+  // Format: :emoji_name:
+  const colonNameMatch = trimmed.match(/^:([a-zA-Z0-9_]+):$/);
+  if (colonNameMatch && guildEmojisByName) {
+    const meta = guildEmojisByName.get(colonNameMatch[1].toLowerCase());
+    if (meta) {
+      return { name: meta.name, id: meta.id, animated: meta.animated };
+    }
   }
 
   // Unicode emoji
@@ -178,7 +217,30 @@ export async function POST(
       embedPayload.image = { url: bannerUrl };
     }
 
-    // 3. Build Components (Buttons or Select Menu)
+    // 3. Build Components (Buttons or Select Menu) & Resolve Guild Custom Emojis
+    const guildEmojisById = new Map<string, GuildEmojiMeta>();
+    const guildEmojisByName = new Map<string, GuildEmojiMeta>();
+    try {
+      const emojiRes = await fetch(`${DISCORD_API_ENDPOINT}/guilds/${guildId}/emojis`, {
+        headers: { Authorization: `Bot ${botToken}` },
+        cache: "no-store",
+      });
+      if (emojiRes.ok) {
+        const rawEmojis = await emojiRes.json();
+        if (Array.isArray(rawEmojis)) {
+          for (const e of rawEmojis) {
+            if (e?.id && e?.name) {
+              const meta = { id: e.id, name: e.name, animated: Boolean(e.animated) };
+              guildEmojisById.set(e.id, meta);
+              guildEmojisByName.set(e.name.toLowerCase(), meta);
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: fallback parsing still works
+    }
+
     const components: any[] = [];
 
     if (type === "BUTTON") {
@@ -194,7 +256,7 @@ export async function POST(
             if (r.buttonStyle === "SUCCESS") styleNum = 3;
             if (r.buttonStyle === "DANGER") styleNum = 4;
 
-            const parsedEmoji = parseEmojiForDiscord(r.emoji);
+            const parsedEmoji = parseEmojiForDiscord(r.emoji, guildEmojisById, guildEmojisByName);
 
             return {
               type: 2, // Button
@@ -220,7 +282,7 @@ export async function POST(
               label: r.roleName.slice(0, 100),
               value: r.roleId as string,
               description: r.description ? r.description.slice(0, 100) : undefined,
-              emoji: parseEmojiForDiscord(r.emoji),
+              emoji: parseEmojiForDiscord(r.emoji, guildEmojisById, guildEmojisByName),
             })),
           },
         ],
@@ -290,7 +352,7 @@ export async function POST(
     if (type === "REACTION") {
       for (const r of roles) {
         try {
-          const parsed = parseEmojiForDiscord(r.emoji);
+          const parsed = parseEmojiForDiscord(r.emoji, guildEmojisById, guildEmojisByName);
           // Discord Reaction API requires name:id for custom emojis (without < > or a:)
           const reactionIdentifier = parsed?.id ? `${parsed.name}:${parsed.id}` : r.emoji.trim();
           const encodedEmoji = encodeURIComponent(reactionIdentifier);

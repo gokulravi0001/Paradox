@@ -21,9 +21,13 @@ export function normalizeEmoji(reaction: MessageReaction): string {
 }
 
 export function getEmojiMatchCandidates(reaction: MessageReaction): string[] {
-  if (reaction.emoji.id && reaction.emoji.name) {
-    const nameId = `${reaction.emoji.name}:${reaction.emoji.id}`;
-    return [nameId, `<:${nameId}>`, `<a:${nameId}>`];
+  if (reaction.emoji.id) {
+    const id = reaction.emoji.id;
+    if (reaction.emoji.name) {
+      const nameId = `${reaction.emoji.name}:${id}`;
+      return [nameId, `<:${nameId}>`, `<a:${nameId}>`, id];
+    }
+    return [id];
   }
   return [reaction.emoji.name || ""];
 }
