@@ -9,6 +9,8 @@ import { onMessageReactionRemove } from "./events/messageReactionRemove";
 import { onInteractionCreate } from "./events/interactionCreate";
 import { onGuildMemberAdd } from "./events/guildMemberAdd";
 import { onGuildMemberRemove } from "./events/guildMemberRemove";
+import { SLASH_COMMANDS_DATA } from "./commands";
+import { prisma } from "@/lib/prisma";
 export { SLASH_COMMANDS_DATA } from "./commands";
 
 export async function startBot() {
@@ -33,6 +35,19 @@ export async function startBot() {
   client.on("interactionCreate", onInteractionCreate);
   client.on("guildMemberAdd", onGuildMemberAdd);
   client.on("guildMemberRemove", onGuildMemberRemove);
+  client.on("guildCreate", async (guild) => {
+    try {
+      await guild.commands.set(SLASH_COMMANDS_DATA);
+      await prisma.guildConfig.upsert({
+        where: { id: guild.id },
+        update: { name: guild.name, icon: guild.icon, botJoined: true },
+        create: { id: guild.id, name: guild.name, icon: guild.icon, botJoined: true },
+      });
+      console.log(`[Bot] ⚡ Synced slash commands & DB for new guild: "${guild.name}"`);
+    } catch (err: any) {
+      console.warn(`[Bot] guildCreate sync warning for "${guild.name}":`, err?.message);
+    }
+  });
 
   // Error and Reconnect handling
   client.on("error", (error) => {

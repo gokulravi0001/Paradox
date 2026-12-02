@@ -9,12 +9,12 @@ export async function onReady(client: Client) {
 
   client.user.setActivity("Managing servers & video embeds", { type: ActivityType.Custom });
 
-  // 1. Register Slash Commands Globally & Per-Guild for Instant Availability
+  // 1. Deduplicate Global Commands & Register Per-Guild Commands for Instant Availability
   try {
     if (client.application) {
-      console.log(`[Bot] Registering slash commands globally with Discord...`);
-      await client.application.commands.set(SLASH_COMMANDS_DATA);
-      console.log(`[Bot] Successfully registered ${SLASH_COMMANDS_DATA.length} global slash commands!`);
+      // Clear global commands so Discord never shows duplicate slash commands alongside guild commands
+      await client.application.commands.set([]);
+      console.log(`[Bot] Cleared global commands to prevent duplicate slash commands.`);
 
       // Push directly to all connected guilds so commands appear in 0 seconds without 1-hour global cache delay!
       const connectedGuilds = await client.guilds.fetch().catch(() => null);
@@ -23,9 +23,9 @@ export async function onReady(client: Client) {
           try {
             const guildObj = await oauthGuild.fetch();
             await guildObj.commands.set(SLASH_COMMANDS_DATA);
-            console.log(`[Bot] ⚡ Instant slash commands deployed to: "${guildObj.name}"`);
+            console.log(`[Bot] ⚡ Synced ${SLASH_COMMANDS_DATA.length} slash commands to: "${guildObj.name}"`);
           } catch (gErr: any) {
-            console.warn(`[Bot] Could not push instant commands to "${oauthGuild.name}": ${gErr.message}`);
+            console.warn(`[Bot] Could not sync commands to "${oauthGuild.name}": ${gErr.message}`);
           }
         }
       }

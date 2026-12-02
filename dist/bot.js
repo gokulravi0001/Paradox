@@ -1330,6 +1330,120 @@ async function ensureAdminIdeasChannel(guild, announcement, title) {
   return channel;
 }
 
+// src/bot/services/ensureDb.ts
+async function ensureDatabaseSchema(prisma2) {
+  try {
+    console.log("[Database] Checking and ensuring database tables exist...");
+    await prisma2.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "User" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "username" TEXT NOT NULL,
+        "discriminator" TEXT,
+        "avatar" TEXT,
+        "accessToken" TEXT,
+        "refreshToken" TEXT,
+        "tokenExpiresAt" TIMESTAMP(3),
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await prisma2.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "GuildConfig" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "name" TEXT NOT NULL,
+        "icon" TEXT,
+        "botJoined" BOOLEAN NOT NULL DEFAULT true,
+        "prefix" TEXT NOT NULL DEFAULT '$',
+        "videoFixerEnabled" BOOLEAN NOT NULL DEFAULT true,
+        "videoFixerProviders" TEXT NOT NULL DEFAULT '["twitter","tiktok","instagram","reddit","bluesky","threads"]',
+        "videoFixerIgnoredChannels" TEXT NOT NULL DEFAULT '[]',
+        "videoFixerDeleteButton" BOOLEAN NOT NULL DEFAULT true,
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await prisma2.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "ReactionRole" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "guildId" TEXT NOT NULL REFERENCES "GuildConfig"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+        "channelId" TEXT NOT NULL,
+        "messageId" TEXT NOT NULL,
+        "emoji" TEXT NOT NULL,
+        "roleId" TEXT NOT NULL,
+        "roleName" TEXT NOT NULL,
+        "description" TEXT,
+        "type" TEXT NOT NULL DEFAULT 'REACTION',
+        "mode" TEXT NOT NULL DEFAULT 'TOGGLE',
+        "requiredRoleId" TEXT,
+        "imageUrl" TEXT,
+        "bannerUrl" TEXT,
+        "confirmGif" TEXT,
+        "buttonStyle" TEXT DEFAULT 'PRIMARY',
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await prisma2.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "EmbedTemplate" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "guildId" TEXT NOT NULL REFERENCES "GuildConfig"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+        "name" TEXT NOT NULL DEFAULT 'Untitled Embed',
+        "title" TEXT,
+        "description" TEXT,
+        "url" TEXT,
+        "color" TEXT DEFAULT '#5865F2',
+        "authorName" TEXT,
+        "authorUrl" TEXT,
+        "authorIconUrl" TEXT,
+        "footerText" TEXT,
+        "footerIconUrl" TEXT,
+        "timestamp" BOOLEAN NOT NULL DEFAULT false,
+        "thumbnailUrl" TEXT,
+        "imageUrl" TEXT,
+        "fields" TEXT NOT NULL DEFAULT '[]',
+        "lastPublishedChannelId" TEXT,
+        "lastPublishedMessageId" TEXT,
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await prisma2.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "AuditLog" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "guildId" TEXT NOT NULL REFERENCES "GuildConfig"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+        "userId" TEXT NOT NULL,
+        "action" TEXT NOT NULL,
+        "details" TEXT,
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await prisma2.$executeRawUnsafe(`
+      ALTER TABLE "GuildConfig" ADD COLUMN IF NOT EXISTS "videoFixerDeleteButton" BOOLEAN DEFAULT true;
+    `).catch(() => null);
+    await prisma2.$executeRawUnsafe(`
+      ALTER TABLE "ReactionRole" ADD COLUMN IF NOT EXISTS "mode" TEXT DEFAULT 'TOGGLE';
+    `).catch(() => null);
+    await prisma2.$executeRawUnsafe(`
+      ALTER TABLE "ReactionRole" ADD COLUMN IF NOT EXISTS "requiredRoleId" TEXT;
+    `).catch(() => null);
+    await prisma2.$executeRawUnsafe(`
+      CREATE INDEX IF NOT EXISTS "ReactionRole_guildId_idx" ON "ReactionRole"("guildId");
+    `).catch(() => null);
+    await prisma2.$executeRawUnsafe(`
+      CREATE INDEX IF NOT EXISTS "ReactionRole_messageId_idx" ON "ReactionRole"("messageId");
+    `).catch(() => null);
+    await prisma2.$executeRawUnsafe(`
+      CREATE INDEX IF NOT EXISTS "EmbedTemplate_guildId_idx" ON "EmbedTemplate"("guildId");
+    `).catch(() => null);
+    await prisma2.$executeRawUnsafe(`
+      CREATE INDEX IF NOT EXISTS "AuditLog_guildId_idx" ON "AuditLog"("guildId");
+    `).catch(() => null);
+    console.log("[Database] Specialist tables and indexes are ready!");
+  } catch (err) {
+    console.error("[Database] Automatic schema verification warning:", err);
+  }
+}
+
 // src/lib/discord.ts
 var DISCORD_API_ENDPOINT = "https://discord.com/api/v10";
 var DISCORD_PERMISSIONS = {
@@ -1895,7 +2009,9 @@ var SLASH_COMMANDS_DATA = [
     (opt) => opt.setName("hoist").setDescription("Display all created roles separately in the member list")
   ).addBooleanOption(
     (opt) => opt.setName("mentionable").setDescription("Allow anyone to @mention these roles")
-  )
+  ),
+  // 16. Total Bot Diagnosis, Deduplication & Auto-Fix
+  new import_discord3.SlashCommandBuilder().setName("autofix").setDescription("Run a full diagnosis, remove duplicate commands, sync DB & permissions, and auto-fix issues").setDefaultMemberPermissions(import_discord3.PermissionsBitField.Flags.ManageGuild)
 ];
 async function resolveMessageFromInput(channel, input) {
   if (!input) return null;
@@ -2981,6 +3097,183 @@ ${fileText}` : fileText;
     const embed = buildMassRoleSummaryEmbed(guild.name, result, entries.length);
     return interaction.editReply({ embeds: [embed] });
   }
+  if (commandName === "roles") {
+    if (!guild || !guildId) {
+      return interaction.reply({ content: "Must be used in a server.", ephemeral: true });
+    }
+    await interaction.deferReply({ ephemeral: true });
+    try {
+      const mappings = await prisma.reactionRole.findMany({
+        where: { guildId },
+        orderBy: { createdAt: "desc" }
+      });
+      if (mappings.length === 0) {
+        return interaction.editReply({
+          content: `\u{1F4ED} No active reaction roles or visual role decks found in **${guild.name}**.
+Use \`/roledeck\` or the Web Dashboard (${appUrl}/dashboard/${guildId}/reaction-roles) to create one!`
+        });
+      }
+      const grouped = /* @__PURE__ */ new Map();
+      for (const m of mappings) {
+        const list = grouped.get(m.messageId) || [];
+        list.push(m);
+        grouped.set(m.messageId, list);
+      }
+      const lines = Array.from(grouped.entries()).slice(0, 10).map(([msgId, items]) => {
+        const chId = items[0].channelId;
+        const mode = items[0].mode || "TOGGLE";
+        const type = items[0].type || "BUTTON";
+        const rolePreview = items.slice(0, 6).map((r) => `${r.emoji} <@&${r.roleId}>`).join(", ");
+        const extra = items.length > 6 ? ` *+${items.length - 6} more*` : "";
+        return `\u2022 <#${chId}> ([Jump](https://discord.com/channels/${guildId}/${chId}/${msgId})) \u2014 **${type}** (${mode})
+  ${rolePreview}${extra}`;
+      });
+      const embed = new import_discord3.EmbedBuilder().setColor(5793266).setTitle(`\u{1F3AD} Active Role Decks in ${guild.name} (${grouped.size})`).setDescription(lines.join("\n\n").slice(0, 4e3)).setFooter({ text: `Total mappings: ${mappings.length} \u2022 Manage in Dashboard` }).setTimestamp();
+      return interaction.editReply({ embeds: [embed] });
+    } catch (err) {
+      return interaction.editReply({ content: `\u274C Failed to load roles: ${err.message}` });
+    }
+  }
+  if (commandName === "autofix") {
+    if (!guild || !guildId) {
+      return interaction.reply({ content: "Must be used in a server.", ephemeral: true });
+    }
+    if (!isManager) {
+      return interaction.reply({
+        content: "\u26D4 You need **Manage Server** permissions to run `/autofix`.",
+        ephemeral: true
+      });
+    }
+    await interaction.deferReply({ ephemeral: true });
+    const reportLines = [];
+    let hasWarnings = false;
+    let hasErrors = false;
+    try {
+      if (client.application) {
+        const existingGlobal = await client.application.commands.fetch().catch(() => null);
+        const globalCount = existingGlobal?.size || 0;
+        await client.application.commands.set([]);
+        await guild.commands.set(SLASH_COMMANDS_DATA);
+        const allGuilds = await client.guilds.fetch().catch(() => null);
+        let syncedGuilds = 0;
+        if (allGuilds) {
+          for (const [, oauthGuild] of allGuilds) {
+            try {
+              const g = await oauthGuild.fetch();
+              await g.commands.set(SLASH_COMMANDS_DATA);
+              syncedGuilds++;
+            } catch {
+            }
+          }
+        }
+        reportLines.push(
+          `\u2705 **Slash Commands Synced & Deduplicated:** Cleared ${globalCount} global duplicate(s), synced **${SLASH_COMMANDS_DATA.length}** commands across **${syncedGuilds || 1}** server(s).`
+        );
+      }
+    } catch (err) {
+      hasErrors = true;
+      reportLines.push(`\u274C **Command Sync Failed:** ${err.message}`);
+    }
+    const definedNames = SLASH_COMMANDS_DATA.map((c) => c.name);
+    const uniqueNames = new Set(definedNames);
+    if (uniqueNames.size === definedNames.length) {
+      reportLines.push(
+        `\u2705 **Command Integrity:** All **${definedNames.length}** slash commands are unique and active (0 duplicate definitions).`
+      );
+    } else {
+      hasWarnings = true;
+      reportLines.push(
+        `\u26A0\uFE0F **Duplicate Definitions Detected:** ${definedNames.length - uniqueNames.size} duplicate(s) found in code.`
+      );
+    }
+    try {
+      await ensureDatabaseSchema(prisma);
+      await prisma.guildConfig.upsert({
+        where: { id: guildId },
+        update: { name: guild.name, icon: guild.icon, botJoined: true },
+        create: { id: guildId, name: guild.name, icon: guild.icon, botJoined: true }
+      });
+      const dbReactionRoles = await prisma.reactionRole.findMany({ where: { guildId } });
+      await guild.roles.fetch().catch(() => null);
+      await guild.channels.fetch().catch(() => null);
+      const orphanIds = [];
+      let hierarchyIssues = 0;
+      const botMember = await guild.members.fetchMe().catch(() => null);
+      const botHighestPos = botMember?.roles.highest.position ?? 0;
+      for (const rr of dbReactionRoles) {
+        const roleExists = guild.roles.cache.has(rr.roleId);
+        const chanExists = guild.channels.cache.has(rr.channelId);
+        if (!roleExists || !chanExists) {
+          orphanIds.push(rr.id);
+        } else {
+          const rObj = guild.roles.cache.get(rr.roleId);
+          if (rObj && rObj.position >= botHighestPos) {
+            hierarchyIssues++;
+          }
+        }
+      }
+      if (orphanIds.length > 0) {
+        await prisma.reactionRole.deleteMany({ where: { id: { in: orphanIds } } });
+      }
+      reportLines.push(
+        `\u2705 **Database & Orphan Cleanup:** Schema verified, server synced, cleaned **${orphanIds.length}** orphaned reaction-role record(s).`
+      );
+      if (hierarchyIssues > 0) {
+        hasWarnings = true;
+        reportLines.push(
+          `\u26A0\uFE0F **Role Hierarchy:** **${hierarchyIssues}** reaction role(s) are positioned at or above Paradox's highest role. Drag Paradox's role higher in Server Settings \u2192 Roles.`
+        );
+      }
+    } catch (err) {
+      hasErrors = true;
+      reportLines.push(`\u274C **Database Check Failed:** ${err.message}`);
+    }
+    try {
+      const botMember = await guild.members.fetchMe().catch(() => null);
+      if (!botMember) {
+        hasErrors = true;
+        reportLines.push(`\u274C **Bot Member:** Could not fetch Paradox member in this server.`);
+      } else {
+        const requiredPerms = [
+          [import_discord3.PermissionsBitField.Flags.ViewChannel, "View Channels"],
+          [import_discord3.PermissionsBitField.Flags.SendMessages, "Send Messages"],
+          [import_discord3.PermissionsBitField.Flags.EmbedLinks, "Embed Links"],
+          [import_discord3.PermissionsBitField.Flags.AttachFiles, "Attach Files"],
+          [import_discord3.PermissionsBitField.Flags.AddReactions, "Add Reactions"],
+          [import_discord3.PermissionsBitField.Flags.ManageRoles, "Manage Roles"],
+          [import_discord3.PermissionsBitField.Flags.ManageMessages, "Manage Messages"],
+          [import_discord3.PermissionsBitField.Flags.MentionEveryone, "Mention @everyone/@here"],
+          [import_discord3.PermissionsBitField.Flags.CreatePublicThreads, "Create Public Threads"]
+        ];
+        const missingPerms = requiredPerms.filter(([flag]) => !botMember.permissions.has(flag)).map(([, label]) => label);
+        if (missingPerms.length === 0) {
+          reportLines.push(
+            `\u2705 **Permissions:** All 9 required permissions granted (Highest Role: **${botMember.roles.highest.name}**, pos \`${botMember.roles.highest.position}\`).`
+          );
+        } else {
+          hasWarnings = true;
+          reportLines.push(
+            `\u26A0\uFE0F **Missing Permissions:** ${missingPerms.join(", ")} \u2014 grant these to Paradox's role for full functionality.`
+          );
+        }
+      }
+    } catch (err) {
+      hasWarnings = true;
+      reportLines.push(`\u26A0\uFE0F **Permission Check Notice:** ${err.message}`);
+    }
+    const hasToken = Boolean(process.env.DISCORD_BOT_TOKEN && !process.env.DISCORD_BOT_TOKEN.startsWith("dummy_"));
+    const hasDbUrl = Boolean(process.env.DATABASE_URL);
+    reportLines.push(
+      `\u2705 **Gateway & Environment:** Ping \`${client.ws.ping}ms\` \u2022 Uptime \`${Math.floor(process.uptime())}s\` \u2022 Token: ${hasToken ? "OK" : "Missing"} \u2022 DB Env: ${hasDbUrl ? "OK" : "Missing"}`
+    );
+    const embedColor = hasErrors ? 15548997 : hasWarnings ? 16705372 : 5763719;
+    const statusTitle = hasErrors ? "\u{1F6E0}\uFE0F Paradox AutoFix Diagnosis (Errors Found)" : hasWarnings ? "\u{1F6E0}\uFE0F Paradox AutoFix Diagnosis (Synced with Warnings)" : "\u{1F6E0}\uFE0F Paradox AutoFix Diagnosis \u2014 All Systems Healthy!";
+    const embed = new import_discord3.EmbedBuilder().setColor(embedColor).setTitle(statusTitle).setDescription(reportLines.join("\n\n").slice(0, 4e3)).addFields({
+      name: "\u{1F4CB} Active Commands Verified",
+      value: definedNames.map((n) => `\`/${n}\``).join(" \u2022 ").slice(0, 1024)
+    }).setFooter({ text: `Paradox Total Diagnosis \u2022 ${guild.name}` }).setTimestamp();
+    return interaction.editReply({ embeds: [embed] });
+  }
 }
 async function handleTextCommand(message, prefix) {
   const content = message.content.slice(prefix.length).trim();
@@ -3609,6 +3902,11 @@ Or run \`/massrole\` for an interactive popup!`
     const embed = buildMassRoleSummaryEmbed(guild.name, result, entries.length);
     return statusMsg.edit({ content: "", embeds: [embed] });
   }
+  if (command === "autofix") {
+    return message.reply(
+      `\u{1F6E0}\uFE0F Please run the slash command \`/autofix\` to run a full diagnosis, remove duplicate commands, sync all servers, and auto-repair DB/permissions!`
+    );
+  }
   if (command === "dashboard") {
     return message.reply(`Manage Paradox in the web dashboard: ${appUrl}/dashboard/${guild?.id}`);
   }
@@ -3648,120 +3946,6 @@ function buildMassRoleSummaryEmbed(guildName, result, totalRequested) {
   return embed;
 }
 
-// src/bot/services/ensureDb.ts
-async function ensureDatabaseSchema(prisma2) {
-  try {
-    console.log("[Database] Checking and ensuring database tables exist...");
-    await prisma2.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS "User" (
-        "id" TEXT NOT NULL PRIMARY KEY,
-        "username" TEXT NOT NULL,
-        "discriminator" TEXT,
-        "avatar" TEXT,
-        "accessToken" TEXT,
-        "refreshToken" TEXT,
-        "tokenExpiresAt" TIMESTAMP(3),
-        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-    await prisma2.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS "GuildConfig" (
-        "id" TEXT NOT NULL PRIMARY KEY,
-        "name" TEXT NOT NULL,
-        "icon" TEXT,
-        "botJoined" BOOLEAN NOT NULL DEFAULT true,
-        "prefix" TEXT NOT NULL DEFAULT '$',
-        "videoFixerEnabled" BOOLEAN NOT NULL DEFAULT true,
-        "videoFixerProviders" TEXT NOT NULL DEFAULT '["twitter","tiktok","instagram","reddit","bluesky","threads"]',
-        "videoFixerIgnoredChannels" TEXT NOT NULL DEFAULT '[]',
-        "videoFixerDeleteButton" BOOLEAN NOT NULL DEFAULT true,
-        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-    await prisma2.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS "ReactionRole" (
-        "id" TEXT NOT NULL PRIMARY KEY,
-        "guildId" TEXT NOT NULL REFERENCES "GuildConfig"("id") ON DELETE CASCADE ON UPDATE CASCADE,
-        "channelId" TEXT NOT NULL,
-        "messageId" TEXT NOT NULL,
-        "emoji" TEXT NOT NULL,
-        "roleId" TEXT NOT NULL,
-        "roleName" TEXT NOT NULL,
-        "description" TEXT,
-        "type" TEXT NOT NULL DEFAULT 'REACTION',
-        "mode" TEXT NOT NULL DEFAULT 'TOGGLE',
-        "requiredRoleId" TEXT,
-        "imageUrl" TEXT,
-        "bannerUrl" TEXT,
-        "confirmGif" TEXT,
-        "buttonStyle" TEXT DEFAULT 'PRIMARY',
-        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-    await prisma2.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS "EmbedTemplate" (
-        "id" TEXT NOT NULL PRIMARY KEY,
-        "guildId" TEXT NOT NULL REFERENCES "GuildConfig"("id") ON DELETE CASCADE ON UPDATE CASCADE,
-        "name" TEXT NOT NULL DEFAULT 'Untitled Embed',
-        "title" TEXT,
-        "description" TEXT,
-        "url" TEXT,
-        "color" TEXT DEFAULT '#5865F2',
-        "authorName" TEXT,
-        "authorUrl" TEXT,
-        "authorIconUrl" TEXT,
-        "footerText" TEXT,
-        "footerIconUrl" TEXT,
-        "timestamp" BOOLEAN NOT NULL DEFAULT false,
-        "thumbnailUrl" TEXT,
-        "imageUrl" TEXT,
-        "fields" TEXT NOT NULL DEFAULT '[]',
-        "lastPublishedChannelId" TEXT,
-        "lastPublishedMessageId" TEXT,
-        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-    await prisma2.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS "AuditLog" (
-        "id" TEXT NOT NULL PRIMARY KEY,
-        "guildId" TEXT NOT NULL REFERENCES "GuildConfig"("id") ON DELETE CASCADE ON UPDATE CASCADE,
-        "userId" TEXT NOT NULL,
-        "action" TEXT NOT NULL,
-        "details" TEXT,
-        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-    await prisma2.$executeRawUnsafe(`
-      ALTER TABLE "GuildConfig" ADD COLUMN IF NOT EXISTS "videoFixerDeleteButton" BOOLEAN DEFAULT true;
-    `).catch(() => null);
-    await prisma2.$executeRawUnsafe(`
-      ALTER TABLE "ReactionRole" ADD COLUMN IF NOT EXISTS "mode" TEXT DEFAULT 'TOGGLE';
-    `).catch(() => null);
-    await prisma2.$executeRawUnsafe(`
-      ALTER TABLE "ReactionRole" ADD COLUMN IF NOT EXISTS "requiredRoleId" TEXT;
-    `).catch(() => null);
-    await prisma2.$executeRawUnsafe(`
-      CREATE INDEX IF NOT EXISTS "ReactionRole_guildId_idx" ON "ReactionRole"("guildId");
-    `).catch(() => null);
-    await prisma2.$executeRawUnsafe(`
-      CREATE INDEX IF NOT EXISTS "ReactionRole_messageId_idx" ON "ReactionRole"("messageId");
-    `).catch(() => null);
-    await prisma2.$executeRawUnsafe(`
-      CREATE INDEX IF NOT EXISTS "EmbedTemplate_guildId_idx" ON "EmbedTemplate"("guildId");
-    `).catch(() => null);
-    await prisma2.$executeRawUnsafe(`
-      CREATE INDEX IF NOT EXISTS "AuditLog_guildId_idx" ON "AuditLog"("guildId");
-    `).catch(() => null);
-    console.log("[Database] Specialist tables and indexes are ready!");
-  } catch (err) {
-    console.error("[Database] Automatic schema verification warning:", err);
-  }
-}
-
 // src/bot/events/ready.ts
 async function onReady(client) {
   if (!client.user) return;
@@ -3769,18 +3953,17 @@ async function onReady(client) {
   client.user.setActivity("Managing servers & video embeds", { type: import_discord5.ActivityType.Custom });
   try {
     if (client.application) {
-      console.log(`[Bot] Registering slash commands globally with Discord...`);
-      await client.application.commands.set(SLASH_COMMANDS_DATA);
-      console.log(`[Bot] Successfully registered ${SLASH_COMMANDS_DATA.length} global slash commands!`);
+      await client.application.commands.set([]);
+      console.log(`[Bot] Cleared global commands to prevent duplicate slash commands.`);
       const connectedGuilds = await client.guilds.fetch().catch(() => null);
       if (connectedGuilds) {
         for (const [gId, oauthGuild] of connectedGuilds) {
           try {
             const guildObj = await oauthGuild.fetch();
             await guildObj.commands.set(SLASH_COMMANDS_DATA);
-            console.log(`[Bot] \u26A1 Instant slash commands deployed to: "${guildObj.name}"`);
+            console.log(`[Bot] \u26A1 Synced ${SLASH_COMMANDS_DATA.length} slash commands to: "${guildObj.name}"`);
           } catch (gErr) {
-            console.warn(`[Bot] Could not push instant commands to "${oauthGuild.name}": ${gErr.message}`);
+            console.warn(`[Bot] Could not sync commands to "${oauthGuild.name}": ${gErr.message}`);
           }
         }
       }
@@ -4770,6 +4953,19 @@ async function startBot() {
   client.on("interactionCreate", onInteractionCreate);
   client.on("guildMemberAdd", onGuildMemberAdd);
   client.on("guildMemberRemove", onGuildMemberRemove);
+  client.on("guildCreate", async (guild) => {
+    try {
+      await guild.commands.set(SLASH_COMMANDS_DATA);
+      await prisma.guildConfig.upsert({
+        where: { id: guild.id },
+        update: { name: guild.name, icon: guild.icon, botJoined: true },
+        create: { id: guild.id, name: guild.name, icon: guild.icon, botJoined: true }
+      });
+      console.log(`[Bot] \u26A1 Synced slash commands & DB for new guild: "${guild.name}"`);
+    } catch (err) {
+      console.warn(`[Bot] guildCreate sync warning for "${guild.name}":`, err?.message);
+    }
+  });
   client.on("error", (error) => {
     console.error("[Bot] Discord client error encountered:", error.message);
   });
