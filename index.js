@@ -27,6 +27,7 @@ const healthServer = http.createServer((req, res) => {
       botTag: runtime.botTag,
       guildCount: runtime.guildCount,
       lastError: runtime.lastError,
+      debugTail: runtime.debugTail || [],
       uptime: process.uptime(),
       timestamp: new Date().toISOString(),
     })

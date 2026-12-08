@@ -18,10 +18,20 @@ export const botRuntimeStatus = {
   botTag: null as string | null,
   guildCount: 0,
   lastError: null as string | null,
+  debugTail: [] as string[],
 };
 
+function pushDebug(msg: string) {
+  const safe = msg.replace(/Bot\s+[A-Za-z0-9._-]+/g, "Bot [REDACTED]");
+  botRuntimeStatus.debugTail.push(`[${new Date().toISOString()}] ${safe}`);
+  if (botRuntimeStatus.debugTail.length > 12) {
+    botRuntimeStatus.debugTail.shift();
+  }
+}
+
 export async function startBot() {
-  const token = process.env.DISCORD_BOT_TOKEN;
+  const rawToken = process.env.DISCORD_BOT_TOKEN || "";
+  const token = rawToken.trim().replace(/^["']|["']$/g, "");
 
   if (!token || token === "your_discord_bot_token_here" || token.startsWith("dummy_")) {
     botRuntimeStatus.lastError = "DISCORD_BOT_TOKEN is missing or is a placeholder.";
@@ -33,7 +43,28 @@ export async function startBot() {
     return null;
   }
 
+  // Pre-check Discord REST API & Gateway availability (catches 401 invalid token or 429 Render IP rate-limits)
+  try {
+    pushDebug(`Checking Discord REST /gateway/bot (token length=${token.length})...`);
+    const gwRes = await fetch("https://discord.com/api/v10/gateway/bot", {
+      headers: { Authorization: `Bot ${token}` },
+    });
+    const gwText = await gwRes.text();
+    pushDebug(`Discord /gateway/bot -> HTTP ${gwRes.status}: ${gwText.slice(0, 180)}`);
+    console.log(`[Bot] Discord /gateway/bot -> HTTP ${gwRes.status}`);
+    if (!gwRes.ok) {
+      botRuntimeStatus.lastError = `Discord /gateway/bot HTTP ${gwRes.status}: ${gwText.slice(0, 180)}`;
+    }
+  } catch (preErr: any) {
+    pushDebug(`Discord /gateway/bot fetch error: ${preErr?.message}`);
+    botRuntimeStatus.lastError = `Discord /gateway/bot fetch error: ${preErr?.message}`;
+  }
+
   const client = createBotClient();
+
+  client.on("debug", (info) => {
+    pushDebug(info);
+  });
 
   // Register Event Listeners
   client.once("ready", () => {
@@ -41,6 +72,7 @@ export async function startBot() {
     botRuntimeStatus.botTag = client.user?.tag || null;
     botRuntimeStatus.guildCount = client.guilds.cache.size;
     botRuntimeStatus.lastError = null;
+    pushDebug(`READY as ${client.user?.tag}`);
     onReady(client);
   });
   client.on("messageCreate", onMessageCreate);
