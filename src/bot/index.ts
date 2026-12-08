@@ -13,10 +13,18 @@ import { SLASH_COMMANDS_DATA } from "./commands";
 import { prisma } from "@/lib/prisma";
 export { SLASH_COMMANDS_DATA } from "./commands";
 
+export const botRuntimeStatus = {
+  discordConnected: false,
+  botTag: null as string | null,
+  guildCount: 0,
+  lastError: null as string | null,
+};
+
 export async function startBot() {
   const token = process.env.DISCORD_BOT_TOKEN;
 
   if (!token || token === "your_discord_bot_token_here" || token.startsWith("dummy_")) {
+    botRuntimeStatus.lastError = "DISCORD_BOT_TOKEN is missing or is a placeholder.";
     console.warn("\n=======================================================");
     console.warn("⚠️  [Bot] DISCORD_BOT_TOKEN is not configured or is a placeholder.");
     console.warn("⚠️  The Discord Bot client cannot connect to the gateway.");
@@ -28,7 +36,13 @@ export async function startBot() {
   const client = createBotClient();
 
   // Register Event Listeners
-  client.once("ready", () => onReady(client));
+  client.once("ready", () => {
+    botRuntimeStatus.discordConnected = true;
+    botRuntimeStatus.botTag = client.user?.tag || null;
+    botRuntimeStatus.guildCount = client.guilds.cache.size;
+    botRuntimeStatus.lastError = null;
+    onReady(client);
+  });
   client.on("messageCreate", onMessageCreate);
   client.on("messageReactionAdd", onMessageReactionAdd);
   client.on("messageReactionRemove", onMessageReactionRemove);
@@ -73,7 +87,9 @@ export async function startBot() {
   try {
     await client.login(token);
     return client;
-  } catch (error) {
+  } catch (error: any) {
+    botRuntimeStatus.discordConnected = false;
+    botRuntimeStatus.lastError = error?.message || "Failed to log in to Discord";
     console.error("[Bot] Failed to log in with provided DISCORD_BOT_TOKEN:", error);
     return null;
   }

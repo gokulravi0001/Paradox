@@ -9,12 +9,24 @@ console.log("=========================================");
 
 // Lightweight HTTP server for Render / PaaS health checks & keep-alive
 const PORT = process.env.PORT || 10000;
+let botModule = null;
+
 const healthServer = http.createServer((req, res) => {
+  const runtime = botModule?.botRuntimeStatus || {
+    discordConnected: false,
+    botTag: null,
+    guildCount: 0,
+    lastError: "Bot module not loaded yet",
+  };
   res.writeHead(200, { "Content-Type": "application/json" });
   res.end(
     JSON.stringify({
-      status: "online",
+      status: runtime.discordConnected ? "online" : "degraded",
       service: "Paradox Discord Bot",
+      discordConnected: runtime.discordConnected,
+      botTag: runtime.botTag,
+      guildCount: runtime.guildCount,
+      lastError: runtime.lastError,
       uptime: process.uptime(),
       timestamp: new Date().toISOString(),
     })
@@ -49,9 +61,9 @@ setTimeout(() => {
 }, 60 * 1000);
 
 try {
-  const bot = require("./dist/bot.js");
-  if (typeof bot.startBot === "function") {
-    bot.startBot().catch((err) => {
+  botModule = require("./dist/bot.js");
+  if (typeof botModule.startBot === "function") {
+    botModule.startBot().catch((err) => {
       console.error("[Bot] Fatal error starting bot:", err);
       process.exit(1);
     });
