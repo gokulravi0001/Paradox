@@ -878,7 +878,7 @@ function createBotClient() {
 }
 
 // src/bot/events/ready.ts
-var import_discord5 = require("discord.js");
+var import_discord6 = require("discord.js");
 
 // src/lib/prisma.ts
 var import_client = require("@prisma/client");
@@ -3947,11 +3947,150 @@ function buildMassRoleSummaryEmbed(guildName, result, totalRequested) {
   return embed;
 }
 
+// src/bot/services/memberGreeting.ts
+var import_discord5 = require("discord.js");
+var CACHE_FRESH_MS = 15e3;
+var CACHE_STALE_MS = 5 * 6e4;
+var greetingConfigCache = /* @__PURE__ */ new Map();
+var inflightFetches = /* @__PURE__ */ new Map();
+async function fetchGreetingConfigFromDb(guildId) {
+  const existing = inflightFetches.get(guildId);
+  if (existing) return existing;
+  const promise = prisma.guildConfig.findUnique({
+    where: { id: guildId },
+    select: {
+      welcomeEnabled: true,
+      welcomeChannelId: true,
+      welcomeMessage: true,
+      welcomeEmbed: true,
+      welcomeRoleId: true,
+      welcomeDmEnabled: true,
+      welcomeDmMessage: true,
+      goodbyeEnabled: true,
+      goodbyeChannelId: true,
+      goodbyeMessage: true,
+      goodbyeEmbed: true
+    }
+  }).then((config) => {
+    greetingConfigCache.set(guildId, { config, fetchedAt: Date.now() });
+    return config;
+  }).catch(() => null).finally(() => {
+    inflightFetches.delete(guildId);
+  });
+  inflightFetches.set(guildId, promise);
+  return promise;
+}
+async function getGreetingConfigFast(guildId) {
+  const entry = greetingConfigCache.get(guildId);
+  const age = entry ? Date.now() - entry.fetchedAt : Infinity;
+  if (entry && age < CACHE_FRESH_MS) {
+    return entry.config;
+  }
+  if (entry && age < CACHE_STALE_MS) {
+    void fetchGreetingConfigFromDb(guildId);
+    return entry.config;
+  }
+  return fetchGreetingConfigFromDb(guildId);
+}
+function createTagReplacer(guild, userInfo) {
+  const serverName = guild.name;
+  const memberCount = String(guild.memberCount);
+  const serverIcon = guild.iconURL({ extension: "png", size: 256 }) || "https://cdn.discordapp.com/embed/avatars/0.png";
+  let channelNameMap = null;
+  const getChannelMap = () => {
+    if (channelNameMap) return channelNameMap;
+    channelNameMap = /* @__PURE__ */ new Map();
+    for (const [, ch] of guild.channels.cache) {
+      if (ch) {
+        channelNameMap.set(ch.name.toLowerCase(), ch.id);
+      }
+    }
+    return channelNameMap;
+  };
+  return (text) => {
+    if (!text) return "";
+    let s = text.replace(/{user\.mention}/g, userInfo.mentionOrHandle).replace(/{user\.displayName}/gi, userInfo.displayName).replace(/{user\.display_name}/gi, userInfo.displayName).replace(/{user\.name}/g, userInfo.displayName).replace(/{user\.username}/g, userInfo.username).replace(/{user\.tag}/g, `@${userInfo.username}`).replace(/{user\.handle}/g, `@${userInfo.username}`).replace(/{user\.avatar}/g, userInfo.avatarUrl).replace(/{user\.pfp}/g, userInfo.avatarUrl).replace(/{user\.id}/g, userInfo.id).replace(/{server\.name}/g, serverName).replace(/{server\.member_count}/g, memberCount).replace(/{server\.icon}/g, serverIcon);
+    if (s.includes("{#")) {
+      const chMap = getChannelMap();
+      s = s.replace(/\{#\s*([^}]+?)\s*\}/g, (full, rawName) => {
+        if (/^\d{17,21}$/.test(rawName)) return `<#${rawName}>`;
+        const exact = chMap.get(rawName.toLowerCase());
+        if (exact) return `<#${exact}>`;
+        const lower = rawName.toLowerCase();
+        const kw = lower.startsWith("rule") ? "rule" : lower.startsWith("role") ? "role" : lower.startsWith("announc") ? "announc" : lower.startsWith("general") || lower.startsWith("chat") ? "chat" : null;
+        if (kw) {
+          for (const [name, id] of chMap) {
+            if (name.includes(kw) || kw === "chat" && name.includes("general")) {
+              return `<#${id}>`;
+            }
+          }
+        }
+        return full;
+      });
+    }
+    return s;
+  };
+}
+function buildGreetingEmbed(rawJson, replaceTags, userDisplayName, userPfp, defaultColor) {
+  try {
+    const raw = JSON.parse(rawJson);
+    const embed = new import_discord5.EmbedBuilder();
+    if (raw.title) {
+      const titleHeader = replaceTags(raw.title).replace(/<@!?\d+>/g, `@${userDisplayName}`);
+      embed.setTitle(titleHeader);
+    }
+    if (raw.description) embed.setDescription(replaceTags(raw.description));
+    if (raw.color) {
+      embed.setColor(parseInt(raw.color.replace("#", ""), 16) || defaultColor);
+    } else {
+      embed.setColor(defaultColor);
+    }
+    if (raw.authorName) {
+      const authorHeader = replaceTags(raw.authorName).replace(/<@!?\d+>/g, `@${userDisplayName}`);
+      embed.setAuthor({
+        name: authorHeader,
+        iconURL: raw.authorIconUrl ? replaceTags(raw.authorIconUrl) : userPfp
+      });
+    }
+    if (raw.thumbnailUrl) {
+      const thumb = replaceTags(raw.thumbnailUrl);
+      if (thumb.includes("http")) embed.setThumbnail(thumb);
+    }
+    if (raw.imageUrl) {
+      const img = replaceTags(raw.imageUrl);
+      if (img.includes("http")) embed.setImage(img);
+    }
+    if (raw.footerText) {
+      embed.setFooter({
+        text: replaceTags(raw.footerText),
+        iconURL: raw.footerIconUrl ? replaceTags(raw.footerIconUrl) : void 0
+      });
+    }
+    if (raw.fields && Array.isArray(raw.fields) && raw.fields.length > 0) {
+      const validFields = raw.fields.map((f) => ({
+        name: (replaceTags(f.name) || f.name || "Field").slice(0, 256),
+        value: (replaceTags(f.value) || f.value || "\u2014").slice(0, 1024),
+        inline: Boolean(f.inline)
+      })).filter((f) => f.name.trim().length > 0 && f.value.trim().length > 0);
+      if (validFields.length > 0) {
+        embed.addFields(validFields);
+      }
+    }
+    if (raw.timestamp) {
+      embed.setTimestamp();
+    }
+    return embed;
+  } catch (err) {
+    console.error("[Bot:Greeting] Error parsing embed JSON:", err);
+    return void 0;
+  }
+}
+
 // src/bot/events/ready.ts
 async function onReady(client) {
   if (!client.user) return;
   console.log(`[Bot] Successfully connected to Discord Gateway as ${client.user.tag} (ID: ${client.user.id})`);
-  client.user.setActivity("Managing servers & video embeds", { type: import_discord5.ActivityType.Custom });
+  client.user.setActivity("Managing servers & video embeds", { type: import_discord6.ActivityType.Custom });
   try {
     if (client.application) {
       await client.application.commands.set([]);
@@ -3991,6 +4130,7 @@ async function onReady(client) {
           botJoined: true
         }
       });
+      void getGreetingConfigFast(oauthGuild.id);
     }
     console.log(`[Bot] Guild synchronization complete.`);
   } catch (err) {
@@ -3999,7 +4139,7 @@ async function onReady(client) {
 }
 
 // src/bot/events/messageCreate.ts
-var import_discord6 = require("discord.js");
+var import_discord7 = require("discord.js");
 
 // src/bot/services/videoTransformer.ts
 function extractAndTransformVideoUrls(content, enabledProviders = ["twitter", "tiktok", "instagram", "reddit", "bluesky", "threads"]) {
@@ -4172,14 +4312,14 @@ ${linksList}`;
       allowedMentions: { users: [] }
     };
     if (config.videoFixerDeleteButton !== false) {
-      const row = new import_discord6.ActionRowBuilder().addComponents(
-        new import_discord6.ButtonBuilder().setCustomId(`rr_del_video_${message.author.id}`).setLabel("Dismiss Preview").setEmoji("\u{1F5D1}\uFE0F").setStyle(import_discord6.ButtonStyle.Secondary)
+      const row = new import_discord7.ActionRowBuilder().addComponents(
+        new import_discord7.ButtonBuilder().setCustomId(`rr_del_video_${message.author.id}`).setLabel("Dismiss Preview").setEmoji("\u{1F5D1}\uFE0F").setStyle(import_discord7.ButtonStyle.Secondary)
       );
       sendPayload.components = [row];
     }
     await message.channel.send(sendPayload);
     const botMember = message.guild.members.me;
-    if (botMember && botMember.permissionsIn(message.channel.id).has(import_discord6.PermissionFlagsBits.ManageMessages)) {
+    if (botMember && botMember.permissionsIn(message.channel.id).has(import_discord7.PermissionFlagsBits.ManageMessages)) {
       await message.suppressEmbeds(true).catch(() => null);
     }
   } catch (err) {
@@ -4329,7 +4469,7 @@ async function onMessageReactionRemove(reaction, user) {
 }
 
 // src/bot/events/interactionCreate.ts
-var import_discord7 = require("discord.js");
+var import_discord8 = require("discord.js");
 var recentSubmissions = /* @__PURE__ */ new Map();
 async function onInteractionCreate(interaction) {
   if (interaction.isChatInputCommand() || interaction.isMessageContextMenuCommand()) {
@@ -4343,7 +4483,7 @@ async function onInteractionCreate(interaction) {
     if (interaction.customId.startsWith("rr_del_video_")) {
       const authorId = interaction.customId.replace("rr_del_video_", "");
       const isAuthor = interaction.user.id === authorId;
-      const isMod = interaction.memberPermissions?.has(import_discord7.PermissionsBitField.Flags.ManageMessages) || interaction.memberPermissions?.has(import_discord7.PermissionsBitField.Flags.Administrator);
+      const isMod = interaction.memberPermissions?.has(import_discord8.PermissionsBitField.Flags.ManageMessages) || interaction.memberPermissions?.has(import_discord8.PermissionsBitField.Flags.Administrator);
       if (isAuthor || isMod) {
         await interaction.message.delete().catch(() => null);
         return;
@@ -4361,7 +4501,7 @@ async function onInteractionCreate(interaction) {
     }
     if (interaction.customId.startsWith("delete_temp_channel_")) {
       const isOwner = interaction.guild?.ownerId === interaction.user.id;
-      const isAdmin = interaction.memberPermissions?.has(import_discord7.PermissionsBitField.Flags.Administrator) || interaction.memberPermissions?.has(import_discord7.PermissionsBitField.Flags.ManageGuild);
+      const isAdmin = interaction.memberPermissions?.has(import_discord8.PermissionsBitField.Flags.Administrator) || interaction.memberPermissions?.has(import_discord8.PermissionsBitField.Flags.ManageGuild);
       if (!isOwner && !isAdmin) {
         return interaction.reply({
           content: "\u274C Only the server owner and administrators can delete this temporary channel.",
@@ -4379,9 +4519,9 @@ async function onInteractionCreate(interaction) {
     }
     if (interaction.customId.startsWith("announcement_idea_")) {
       const announcementId = interaction.customId.replace("announcement_idea_", "");
-      const modal = new import_discord7.ModalBuilder().setCustomId(`announcement_modal_${announcementId}`).setTitle("\u{1F4A1} Submit Your Idea").addComponents(
-        new import_discord7.ActionRowBuilder().addComponents(
-          new import_discord7.TextInputBuilder().setCustomId("idea_text").setLabel("Your Idea / Suggestion").setStyle(import_discord7.TextInputStyle.Paragraph).setPlaceholder("Type your ideas, thoughts, or suggestions below...").setMinLength(2).setMaxLength(1e3).setRequired(true)
+      const modal = new import_discord8.ModalBuilder().setCustomId(`announcement_modal_${announcementId}`).setTitle("\u{1F4A1} Submit Your Idea").addComponents(
+        new import_discord8.ActionRowBuilder().addComponents(
+          new import_discord8.TextInputBuilder().setCustomId("idea_text").setLabel("Your Idea / Suggestion").setStyle(import_discord8.TextInputStyle.Paragraph).setPlaceholder("Type your ideas, thoughts, or suggestions below...").setMinLength(2).setMaxLength(1e3).setRequired(true)
         )
       );
       return await interaction.showModal(modal);
@@ -4392,7 +4532,7 @@ async function onInteractionCreate(interaction) {
       if (!guild) {
         return interaction.reply({ content: "\u274C This can only be used inside a server.", ephemeral: true });
       }
-      const canManageRoles = interaction.memberPermissions?.has(import_discord7.PermissionsBitField.Flags.ManageRoles) || interaction.memberPermissions?.has(import_discord7.PermissionsBitField.Flags.Administrator);
+      const canManageRoles = interaction.memberPermissions?.has(import_discord8.PermissionsBitField.Flags.ManageRoles) || interaction.memberPermissions?.has(import_discord8.PermissionsBitField.Flags.Administrator);
       if (!canManageRoles) {
         return interaction.reply({
           content: "\u26D4 You need **Manage Roles** permissions to create roles.",
@@ -4461,7 +4601,7 @@ async function onInteractionCreate(interaction) {
               announcement.threadName || announcement.title || void 0
             );
             if (adminChannel && "send" in adminChannel) {
-              const submissionEmbed = new import_discord7.EmbedBuilder().setColor(16096779).setAuthor({
+              const submissionEmbed = new import_discord8.EmbedBuilder().setColor(16096779).setAuthor({
                 name: `${userTag} (@${interaction.user.username})`,
                 iconURL: avatarUrl
               }).setTitle("\u{1F4A1} New Submission Received").addFields(
@@ -4541,7 +4681,7 @@ async function handleRoleToggle(interaction, roleId) {
       });
     }
     const botMember = await guild.members.fetchMe().catch(() => null);
-    if (!botMember || !botMember.permissions.has(import_discord7.PermissionsBitField.Flags.ManageRoles)) {
+    if (!botMember || !botMember.permissions.has(import_discord8.PermissionsBitField.Flags.ManageRoles)) {
       return interaction.reply({
         content: "\u26A0\uFE0F The bot lacks the **Manage Roles** permission to assign this role.",
         ephemeral: true
@@ -4675,7 +4815,7 @@ async function sendRoleClaimResponse(interaction, role, mapping, removedNames) {
 **Perks & Details:**
 ${mapping.description}`;
   }
-  const addEmbed = new import_discord7.EmbedBuilder().setColor(role.color || 5793266).setTitle(`\u2728 Role Equipped: ${role.name}`).setDescription(descriptionText).setTimestamp();
+  const addEmbed = new import_discord8.EmbedBuilder().setColor(role.color || 5793266).setTitle(`\u2728 Role Equipped: ${role.name}`).setDescription(descriptionText).setTimestamp();
   if (mapping?.imageUrl) {
     addEmbed.setThumbnail(mapping.imageUrl);
   }
@@ -4690,7 +4830,7 @@ ${mapping.description}`;
   });
 }
 async function sendRoleRemoveResponse(interaction, role, mapping) {
-  const removeEmbed = new import_discord7.EmbedBuilder().setColor(15548997).setTitle(`Role Removed: ${role.name}`).setDescription(`You have removed the **${role.name}** role from your profile.`).setTimestamp();
+  const removeEmbed = new import_discord8.EmbedBuilder().setColor(15548997).setTitle(`Role Removed: ${role.name}`).setDescription(`You have removed the **${role.name}** role from your profile.`).setTimestamp();
   if (mapping?.imageUrl) {
     removeEmbed.setThumbnail(mapping.imageUrl);
   }
@@ -4701,125 +4841,56 @@ async function sendRoleRemoveResponse(interaction, role, mapping) {
 }
 
 // src/bot/events/guildMemberAdd.ts
-var import_discord9 = require("discord.js");
 async function onGuildMemberAdd(member) {
   if (member.user.bot) return;
   const guildId = member.guild.id;
   try {
-    const config = await prisma.guildConfig.findUnique({
-      where: { id: guildId }
-    }).catch(() => null);
+    const config = await getGreetingConfigFast(guildId);
     if (!config) return;
     const userPfp = member.user.displayAvatarURL({ extension: "png", size: 256 });
     const userDisplayName = member.displayName || member.user.globalName || member.user.username;
-    const userName = member.user.username;
-    const userMention = `<@${member.id}>`;
-    const serverName = member.guild.name;
-    const memberCount = String(member.guild.memberCount);
-    const serverIcon = member.guild.iconURL({ extension: "png", size: 256 }) || "https://cdn.discordapp.com/embed/avatars/0.png";
-    const replaceTags = (text) => {
-      if (!text) return "";
-      let s = text.replace(/{user\.mention}/g, userMention).replace(/{user\.displayName}/gi, userDisplayName).replace(/{user\.display_name}/gi, userDisplayName).replace(/{user\.name}/g, userDisplayName).replace(/{user\.username}/g, userName).replace(/{user\.tag}/g, `@${userName}`).replace(/{user\.handle}/g, `@${userName}`).replace(/{user\.avatar}/g, userPfp).replace(/{user\.pfp}/g, userPfp).replace(/{user\.id}/g, member.id).replace(/{server\.name}/g, serverName).replace(/{server\.member_count}/g, memberCount).replace(/{server\.icon}/g, serverIcon);
-      for (const [, ch] of member.guild.channels.cache) {
-        if (!ch) continue;
-        const escaped = ch.name.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-        const regex = new RegExp(`\\{#[ ]*${escaped}[ ]*\\}`, "gi");
-        s = s.replace(regex, `<#${ch.id}>`);
-      }
-      if (/\{#[^}]+\}/.test(s)) {
-        const findChannel = (kw) => member.guild.channels.cache.find(
-          (c) => c.isTextBased() && c.name.toLowerCase().includes(kw.toLowerCase())
-        );
-        const rulesCh = findChannel("rule");
-        if (rulesCh) s = s.replace(/\{#[ ]*rules[^}]*[ ]*\}/gi, `<#${rulesCh.id}>`);
-        const rolesCh = findChannel("role");
-        if (rolesCh) s = s.replace(/\{#[ ]*roles[^}]*[ ]*\}/gi, `<#${rolesCh.id}>`);
-        const chatCh = findChannel("chat") || findChannel("general");
-        if (chatCh) s = s.replace(/\{#[ ]*(general|chat)[^}]*[ ]*\}/gi, `<#${chatCh.id}>`);
-        const announceCh = findChannel("announc");
-        if (announceCh) s = s.replace(/\{#[ ]*announc[^}]*[ ]*\}/gi, `<#${announceCh.id}>`);
-        s = s.replace(/\{#(\d+)\}/g, "<#$1>");
-      }
-      return s;
-    };
-    if (config.welcomeRoleId) {
-      await member.roles.add(config.welcomeRoleId).catch((err) => {
-        console.warn(`[Bot:Welcome] Failed to assign auto-role ${config.welcomeRoleId} to ${member.user.tag}:`, err.message);
-      });
-    }
+    const replaceTags = createTagReplacer(member.guild, {
+      id: member.id,
+      mentionOrHandle: `<@${member.id}>`,
+      displayName: userDisplayName,
+      username: member.user.username,
+      avatarUrl: userPfp
+    });
+    const tasks = [];
     if (config.welcomeEnabled && config.welcomeChannelId) {
-      const channel = member.guild.channels.cache.get(config.welcomeChannelId);
+      const channel = member.guild.channels.cache.get(config.welcomeChannelId) || await member.guild.channels.fetch(config.welcomeChannelId).catch(() => null);
       if (channel && channel.isTextBased()) {
         const messageContent = config.welcomeMessage ? replaceTags(config.welcomeMessage) : void 0;
-        let embed = void 0;
-        if (config.welcomeEmbed) {
-          try {
-            const raw = JSON.parse(config.welcomeEmbed);
-            embed = new import_discord9.EmbedBuilder();
-            if (raw.title) {
-              let titleHeader = replaceTags(raw.title);
-              titleHeader = titleHeader.replace(/<@!?\d+>/g, `@${userDisplayName}`);
-              embed.setTitle(titleHeader);
-            }
-            if (raw.description) embed.setDescription(replaceTags(raw.description));
-            if (raw.color) {
-              embed.setColor(parseInt(raw.color.replace("#", ""), 16) || 5793266);
-            } else {
-              embed.setColor(5793266);
-            }
-            if (raw.authorName) {
-              let authorHeader = replaceTags(raw.authorName);
-              authorHeader = authorHeader.replace(/<@!?\d+>/g, `@${userDisplayName}`);
-              embed.setAuthor({
-                name: authorHeader,
-                iconURL: raw.authorIconUrl ? replaceTags(raw.authorIconUrl) : userPfp
-              });
-            }
-            if (raw.thumbnailUrl) {
-              const thumb = replaceTags(raw.thumbnailUrl);
-              if (thumb.includes("http")) embed.setThumbnail(thumb);
-            }
-            if (raw.imageUrl) {
-              const img = replaceTags(raw.imageUrl);
-              if (img.includes("http")) embed.setImage(img);
-            }
-            if (raw.footerText) {
-              embed.setFooter({
-                text: replaceTags(raw.footerText),
-                iconURL: raw.footerIconUrl ? replaceTags(raw.footerIconUrl) : void 0
-              });
-            }
-            if (raw.fields && Array.isArray(raw.fields) && raw.fields.length > 0) {
-              const validFields = raw.fields.map((f) => ({
-                name: (replaceTags(f.name) || f.name || "Field").slice(0, 256),
-                value: (replaceTags(f.value) || f.value || "\u2014").slice(0, 1024),
-                inline: Boolean(f.inline)
-              })).filter((f) => f.name.trim().length > 0 && f.value.trim().length > 0);
-              if (validFields.length > 0) {
-                embed.addFields(validFields);
-              }
-            }
-            if (raw.timestamp) {
-              embed.setTimestamp();
-            }
-          } catch (err) {
-            console.error("[Bot:Welcome] Error parsing welcome embed:", err);
-          }
-        }
+        const embed = config.welcomeEmbed ? buildGreetingEmbed(config.welcomeEmbed, replaceTags, userDisplayName, userPfp, 5793266) : void 0;
         if (messageContent || embed) {
-          await channel.send({
-            content: messageContent || void 0,
-            embeds: embed ? [embed] : void 0
-          }).catch((err) => {
-            console.error(`[Bot:Welcome] Failed to send welcome message to #${channel.name}:`, err.message);
-          });
+          tasks.push(
+            channel.send({
+              content: messageContent || void 0,
+              embeds: embed ? [embed] : void 0
+            }).catch((err) => {
+              console.error(`[Bot:Welcome] Failed to send welcome message to #${channel.name}:`, err.message);
+            })
+          );
         }
       }
+    }
+    if (config.welcomeRoleId) {
+      tasks.push(
+        member.roles.add(config.welcomeRoleId).catch((err) => {
+          console.warn(
+            `[Bot:Welcome] Failed to assign auto-role ${config.welcomeRoleId} to ${member.user.tag}:`,
+            err.message
+          );
+        })
+      );
     }
     if (config.welcomeDmEnabled && config.welcomeDmMessage) {
       const dmText = replaceTags(config.welcomeDmMessage);
-      await member.send(dmText).catch(() => {
-      });
+      tasks.push(member.send(dmText).catch(() => {
+      }));
+    }
+    if (tasks.length > 0) {
+      await Promise.allSettled(tasks);
     }
   } catch (err) {
     console.error("[Bot:Welcome] Error processing guildMemberAdd:", err);
@@ -4827,100 +4898,26 @@ async function onGuildMemberAdd(member) {
 }
 
 // src/bot/events/guildMemberRemove.ts
-var import_discord10 = require("discord.js");
 async function onGuildMemberRemove(member) {
   if (member.user?.bot) return;
   const guildId = member.guild.id;
   try {
-    const config = await prisma.guildConfig.findUnique({
-      where: { id: guildId }
-    }).catch(() => null);
+    const config = await getGreetingConfigFast(guildId);
     if (!config || !config.goodbyeEnabled || !config.goodbyeChannelId) return;
-    const channel = member.guild.channels.cache.get(config.goodbyeChannelId);
+    const channel = member.guild.channels.cache.get(config.goodbyeChannelId) || await member.guild.channels.fetch(config.goodbyeChannelId).catch(() => null);
     if (!channel || !channel.isTextBased()) return;
     const userPfp = member.user ? member.user.displayAvatarURL({ extension: "png", size: 256 }) : "https://cdn.discordapp.com/embed/avatars/0.png";
     const userDisplayName = member.displayName || member.user?.globalName || member.user?.username || "A member";
     const userName = member.user?.username || "A member";
-    const serverName = member.guild.name;
-    const memberCount = String(member.guild.memberCount);
-    const serverIcon = member.guild.iconURL({ extension: "png", size: 256 }) || "https://cdn.discordapp.com/embed/avatars/0.png";
-    const replaceTags = (text) => {
-      if (!text) return "";
-      let s = text.replace(/{user\.mention}/g, `@${userDisplayName}`).replace(/{user\.displayName}/gi, userDisplayName).replace(/{user\.display_name}/gi, userDisplayName).replace(/{user\.name}/g, userDisplayName).replace(/{user\.username}/g, userName).replace(/{user\.tag}/g, `@${userName}`).replace(/{user\.handle}/g, `@${userName}`).replace(/{user\.avatar}/g, userPfp).replace(/{user\.pfp}/g, userPfp).replace(/{user\.id}/g, member.id).replace(/{server\.name}/g, serverName).replace(/{server\.member_count}/g, memberCount).replace(/{server\.icon}/g, serverIcon);
-      for (const [, ch] of member.guild.channels.cache) {
-        if (!ch) continue;
-        const escaped = ch.name.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-        const regex = new RegExp(`\\{#[ ]*${escaped}[ ]*\\}`, "gi");
-        s = s.replace(regex, `<#${ch.id}>`);
-      }
-      if (/\{#[^}]+\}/.test(s)) {
-        const findChannel = (kw) => member.guild.channels.cache.find(
-          (c) => c.isTextBased() && c.name.toLowerCase().includes(kw.toLowerCase())
-        );
-        const rulesCh = findChannel("rule");
-        if (rulesCh) s = s.replace(/\{#[ ]*rules[^}]*[ ]*\}/gi, `<#${rulesCh.id}>`);
-        const chatCh = findChannel("chat") || findChannel("general");
-        if (chatCh) s = s.replace(/\{#[ ]*(general|chat)[^}]*[ ]*\}/gi, `<#${chatCh.id}>`);
-        s = s.replace(/\{#(\d+)\}/g, "<#$1>");
-      }
-      return s;
-    };
+    const replaceTags = createTagReplacer(member.guild, {
+      id: member.id,
+      mentionOrHandle: `@${userDisplayName}`,
+      displayName: userDisplayName,
+      username: userName,
+      avatarUrl: userPfp
+    });
     const messageContent = config.goodbyeMessage ? replaceTags(config.goodbyeMessage) : void 0;
-    let embed = void 0;
-    if (config.goodbyeEmbed) {
-      try {
-        const raw = JSON.parse(config.goodbyeEmbed);
-        embed = new import_discord10.EmbedBuilder();
-        if (raw.title) {
-          let titleHeader = replaceTags(raw.title);
-          titleHeader = titleHeader.replace(/<@!?\d+>/g, `@${userDisplayName}`);
-          embed.setTitle(titleHeader);
-        }
-        if (raw.description) embed.setDescription(replaceTags(raw.description));
-        if (raw.color) {
-          embed.setColor(parseInt(raw.color.replace("#", ""), 16) || 14300988);
-        } else {
-          embed.setColor(14300988);
-        }
-        if (raw.authorName) {
-          let authorHeader = replaceTags(raw.authorName);
-          authorHeader = authorHeader.replace(/<@!?\d+>/g, `@${userDisplayName}`);
-          embed.setAuthor({
-            name: authorHeader,
-            iconURL: raw.authorIconUrl ? replaceTags(raw.authorIconUrl) : userPfp
-          });
-        }
-        if (raw.thumbnailUrl) {
-          const thumb = replaceTags(raw.thumbnailUrl);
-          if (thumb.includes("http")) embed.setThumbnail(thumb);
-        }
-        if (raw.imageUrl) {
-          const img = replaceTags(raw.imageUrl);
-          if (img.includes("http")) embed.setImage(img);
-        }
-        if (raw.footerText) {
-          embed.setFooter({
-            text: replaceTags(raw.footerText),
-            iconURL: raw.footerIconUrl ? replaceTags(raw.footerIconUrl) : void 0
-          });
-        }
-        if (raw.fields && Array.isArray(raw.fields) && raw.fields.length > 0) {
-          const validFields = raw.fields.map((f) => ({
-            name: (replaceTags(f.name) || f.name || "Field").slice(0, 256),
-            value: (replaceTags(f.value) || f.value || "\u2014").slice(0, 1024),
-            inline: Boolean(f.inline)
-          })).filter((f) => f.name.trim().length > 0 && f.value.trim().length > 0);
-          if (validFields.length > 0) {
-            embed.addFields(validFields);
-          }
-        }
-        if (raw.timestamp) {
-          embed.setTimestamp();
-        }
-      } catch (err) {
-        console.error("[Bot:Goodbye] Error parsing goodbye embed:", err);
-      }
-    }
+    const embed = config.goodbyeEmbed ? buildGreetingEmbed(config.goodbyeEmbed, replaceTags, userDisplayName, userPfp, 14300988) : void 0;
     if (messageContent || embed) {
       await channel.send({
         content: messageContent || void 0,

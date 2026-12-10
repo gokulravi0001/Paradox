@@ -2,6 +2,7 @@ import { Client, ActivityType } from "discord.js";
 import { prisma } from "@/lib/prisma";
 import { SLASH_COMMANDS_DATA } from "../commands";
 import { ensureDatabaseSchema } from "../services/ensureDb";
+import { getGreetingConfigFast } from "../services/memberGreeting";
 
 export async function onReady(client: Client) {
   if (!client.user) return;
@@ -57,6 +58,7 @@ export async function onReady(client: Client) {
           botJoined: true,
         },
       });
+      void getGreetingConfigFast(oauthGuild.id);
     }
     console.log(`[Bot] Guild synchronization complete.`);
   } catch (err) {
