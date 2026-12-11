@@ -3950,7 +3950,7 @@ function buildMassRoleSummaryEmbed(guildName, result, totalRequested) {
 // src/bot/services/memberGreeting.ts
 var import_discord5 = require("discord.js");
 var CACHE_FRESH_MS = 15e3;
-var CACHE_STALE_MS = 5 * 6e4;
+var CACHE_STALE_MS = 24 * 60 * 6e4;
 var greetingConfigCache = /* @__PURE__ */ new Map();
 var inflightFetches = /* @__PURE__ */ new Map();
 async function fetchGreetingConfigFromDb(guildId) {
@@ -4843,9 +4843,11 @@ async function sendRoleRemoveResponse(interaction, role, mapping) {
 // src/bot/events/guildMemberAdd.ts
 async function onGuildMemberAdd(member) {
   if (member.user.bot) return;
+  const startedAt = Date.now();
   const guildId = member.guild.id;
   try {
     const config = await getGreetingConfigFast(guildId);
+    const configMs = Date.now() - startedAt;
     if (!config) return;
     const userPfp = member.user.displayAvatarURL({ extension: "png", size: 256 });
     const userDisplayName = member.displayName || member.user.globalName || member.user.username;
@@ -4858,21 +4860,27 @@ async function onGuildMemberAdd(member) {
     });
     const tasks = [];
     if (config.welcomeEnabled && config.welcomeChannelId) {
-      const channel = member.guild.channels.cache.get(config.welcomeChannelId) || await member.guild.channels.fetch(config.welcomeChannelId).catch(() => null);
-      if (channel && channel.isTextBased()) {
-        const messageContent = config.welcomeMessage ? replaceTags(config.welcomeMessage) : void 0;
-        const embed = config.welcomeEmbed ? buildGreetingEmbed(config.welcomeEmbed, replaceTags, userDisplayName, userPfp, 5793266) : void 0;
-        if (messageContent || embed) {
-          tasks.push(
-            channel.send({
-              content: messageContent || void 0,
-              embeds: embed ? [embed] : void 0
-            }).catch((err) => {
-              console.error(`[Bot:Welcome] Failed to send welcome message to #${channel.name}:`, err.message);
-            })
-          );
-        }
-      }
+      tasks.push(
+        (async () => {
+          const channel = member.guild.channels.cache.get(config.welcomeChannelId) || await member.guild.channels.fetch(config.welcomeChannelId).catch(() => null);
+          if (channel && channel.isTextBased()) {
+            const messageContent = config.welcomeMessage ? replaceTags(config.welcomeMessage) : void 0;
+            const embed = config.welcomeEmbed ? buildGreetingEmbed(config.welcomeEmbed, replaceTags, userDisplayName, userPfp, 5793266) : void 0;
+            if (messageContent || embed) {
+              await channel.send({
+                content: messageContent || void 0,
+                embeds: embed ? [embed] : void 0
+              }).then(() => {
+                console.log(
+                  `[Bot:Welcome] Sent to #${channel.name} in ${Date.now() - startedAt}ms (config=${configMs}ms)`
+                );
+              }).catch((err) => {
+                console.error(`[Bot:Welcome] Failed to send welcome message to #${channel.name}:`, err.message);
+              });
+            }
+          }
+        })()
+      );
     }
     if (config.welcomeRoleId) {
       tasks.push(
@@ -4900,9 +4908,11 @@ async function onGuildMemberAdd(member) {
 // src/bot/events/guildMemberRemove.ts
 async function onGuildMemberRemove(member) {
   if (member.user?.bot) return;
+  const startedAt = Date.now();
   const guildId = member.guild.id;
   try {
     const config = await getGreetingConfigFast(guildId);
+    const configMs = Date.now() - startedAt;
     if (!config || !config.goodbyeEnabled || !config.goodbyeChannelId) return;
     const channel = member.guild.channels.cache.get(config.goodbyeChannelId) || await member.guild.channels.fetch(config.goodbyeChannelId).catch(() => null);
     if (!channel || !channel.isTextBased()) return;
@@ -4922,6 +4932,10 @@ async function onGuildMemberRemove(member) {
       await channel.send({
         content: messageContent || void 0,
         embeds: embed ? [embed] : void 0
+      }).then(() => {
+        console.log(
+          `[Bot:Goodbye] Sent to #${channel.name} in ${Date.now() - startedAt}ms (config=${configMs}ms)`
+        );
       }).catch((err) => {
         console.error(`[Bot:Goodbye] Failed to send goodbye message to #${channel.name}:`, err.message);
       });

@@ -21,7 +21,7 @@ interface CacheEntry {
 }
 
 const CACHE_FRESH_MS = 15_000; // 15s fresh
-const CACHE_STALE_MS = 5 * 60_000; // 5m stale-while-revalidate
+const CACHE_STALE_MS = 24 * 60 * 60_000; // 24h stale-while-revalidate (never block join/leave on remote DB!)
 const greetingConfigCache = new Map<string, CacheEntry>();
 const inflightFetches = new Map<string, Promise<GreetingGuildConfig | null>>();
 

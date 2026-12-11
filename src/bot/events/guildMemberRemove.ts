@@ -8,10 +8,12 @@ import {
 export async function onGuildMemberRemove(member: GuildMember | PartialGuildMember) {
   if (member.user?.bot) return;
 
+  const startedAt = Date.now();
   const guildId = member.guild.id;
 
   try {
     const config = await getGreetingConfigFast(guildId);
+    const configMs = Date.now() - startedAt;
     if (!config || !config.goodbyeEnabled || !config.goodbyeChannelId) return;
 
     const channel = (member.guild.channels.cache.get(config.goodbyeChannelId) ||
@@ -45,6 +47,11 @@ export async function onGuildMemberRemove(member: GuildMember | PartialGuildMemb
         .send({
           content: messageContent || undefined,
           embeds: embed ? [embed] : undefined,
+        })
+        .then(() => {
+          console.log(
+            `[Bot:Goodbye] Sent to #${channel.name} in ${Date.now() - startedAt}ms (config=${configMs}ms)`
+          );
         })
         .catch((err) => {
           console.error(`[Bot:Goodbye] Failed to send goodbye message to #${channel.name}:`, err.message);

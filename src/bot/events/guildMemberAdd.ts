@@ -8,10 +8,12 @@ import {
 export async function onGuildMemberAdd(member: GuildMember) {
   if (member.user.bot) return;
 
+  const startedAt = Date.now();
   const guildId = member.guild.id;
 
   try {
     const config = await getGreetingConfigFast(guildId);
+    const configMs = Date.now() - startedAt;
     if (!config) return;
 
     const userPfp = member.user.displayAvatarURL({ extension: "png", size: 256 });
@@ -28,30 +30,37 @@ export async function onGuildMemberAdd(member: GuildMember) {
 
     // 1. Send Welcome Channel Message immediately (do not wait for auto-role!)
     if (config.welcomeEnabled && config.welcomeChannelId) {
-      const channel = (member.guild.channels.cache.get(config.welcomeChannelId) ||
-        (await member.guild.channels.fetch(config.welcomeChannelId).catch(() => null))) as
-        | TextChannel
-        | null;
+      tasks.push(
+        (async () => {
+          const channel = (member.guild.channels.cache.get(config.welcomeChannelId!) ||
+            (await member.guild.channels.fetch(config.welcomeChannelId!).catch(() => null))) as
+            | TextChannel
+            | null;
 
-      if (channel && channel.isTextBased()) {
-        const messageContent = config.welcomeMessage ? replaceTags(config.welcomeMessage) : undefined;
-        const embed = config.welcomeEmbed
-          ? buildGreetingEmbed(config.welcomeEmbed, replaceTags, userDisplayName, userPfp, 0x5865f2)
-          : undefined;
+          if (channel && channel.isTextBased()) {
+            const messageContent = config.welcomeMessage ? replaceTags(config.welcomeMessage) : undefined;
+            const embed = config.welcomeEmbed
+              ? buildGreetingEmbed(config.welcomeEmbed, replaceTags, userDisplayName, userPfp, 0x5865f2)
+              : undefined;
 
-        if (messageContent || embed) {
-          tasks.push(
-            channel
-              .send({
-                content: messageContent || undefined,
-                embeds: embed ? [embed] : undefined,
-              })
-              .catch((err) => {
-                console.error(`[Bot:Welcome] Failed to send welcome message to #${channel.name}:`, err.message);
-              })
-          );
-        }
-      }
+            if (messageContent || embed) {
+              await channel
+                .send({
+                  content: messageContent || undefined,
+                  embeds: embed ? [embed] : undefined,
+                })
+                .then(() => {
+                  console.log(
+                    `[Bot:Welcome] Sent to #${channel.name} in ${Date.now() - startedAt}ms (config=${configMs}ms)`
+                  );
+                })
+                .catch((err) => {
+                  console.error(`[Bot:Welcome] Failed to send welcome message to #${channel.name}:`, err.message);
+                });
+            }
+          }
+        })()
+      );
     }
 
     // 2. Assign Auto-Role in parallel
