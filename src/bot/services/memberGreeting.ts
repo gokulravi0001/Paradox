@@ -2,6 +2,11 @@ import { Guild, EmbedBuilder } from "discord.js";
 import { prisma } from "@/lib/prisma";
 
 export interface GreetingGuildConfig {
+  prefix: string;
+  videoFixerEnabled: boolean;
+  videoFixerProviders: string;
+  videoFixerIgnoredChannels: string;
+  videoFixerDeleteButton: boolean;
   welcomeEnabled: boolean;
   welcomeChannelId: string | null;
   welcomeMessage: string | null;
@@ -33,6 +38,11 @@ async function fetchGreetingConfigFromDb(guildId: string): Promise<GreetingGuild
     .findUnique({
       where: { id: guildId },
       select: {
+        prefix: true,
+        videoFixerEnabled: true,
+        videoFixerProviders: true,
+        videoFixerIgnoredChannels: true,
+        videoFixerDeleteButton: true,
         welcomeEnabled: true,
         welcomeChannelId: true,
         welcomeMessage: true,

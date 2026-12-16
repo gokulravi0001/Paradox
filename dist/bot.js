@@ -890,7 +890,7 @@ if (process.env.NODE_ENV !== "production") {
 }
 
 // src/bot/commands/index.ts
-var import_discord3 = require("discord.js");
+var import_discord4 = require("discord.js");
 var import_crypto = __toESM(require("crypto"));
 
 // src/bot/services/imageGenerator.ts
@@ -1445,6 +1445,150 @@ async function ensureDatabaseSchema(prisma2) {
   }
 }
 
+// src/bot/services/memberGreeting.ts
+var import_discord3 = require("discord.js");
+var CACHE_FRESH_MS = 15e3;
+var CACHE_STALE_MS = 24 * 60 * 6e4;
+var greetingConfigCache = /* @__PURE__ */ new Map();
+var inflightFetches = /* @__PURE__ */ new Map();
+async function fetchGreetingConfigFromDb(guildId) {
+  const existing = inflightFetches.get(guildId);
+  if (existing) return existing;
+  const promise = prisma.guildConfig.findUnique({
+    where: { id: guildId },
+    select: {
+      prefix: true,
+      videoFixerEnabled: true,
+      videoFixerProviders: true,
+      videoFixerIgnoredChannels: true,
+      videoFixerDeleteButton: true,
+      welcomeEnabled: true,
+      welcomeChannelId: true,
+      welcomeMessage: true,
+      welcomeEmbed: true,
+      welcomeRoleId: true,
+      welcomeDmEnabled: true,
+      welcomeDmMessage: true,
+      goodbyeEnabled: true,
+      goodbyeChannelId: true,
+      goodbyeMessage: true,
+      goodbyeEmbed: true
+    }
+  }).then((config) => {
+    greetingConfigCache.set(guildId, { config, fetchedAt: Date.now() });
+    return config;
+  }).catch(() => null).finally(() => {
+    inflightFetches.delete(guildId);
+  });
+  inflightFetches.set(guildId, promise);
+  return promise;
+}
+async function getGreetingConfigFast(guildId) {
+  const entry = greetingConfigCache.get(guildId);
+  const age = entry ? Date.now() - entry.fetchedAt : Infinity;
+  if (entry && age < CACHE_FRESH_MS) {
+    return entry.config;
+  }
+  if (entry && age < CACHE_STALE_MS) {
+    void fetchGreetingConfigFromDb(guildId);
+    return entry.config;
+  }
+  return fetchGreetingConfigFromDb(guildId);
+}
+function createTagReplacer(guild, userInfo) {
+  const serverName = guild.name;
+  const memberCount = String(guild.memberCount);
+  const serverIcon = guild.iconURL({ extension: "png", size: 256 }) || "https://cdn.discordapp.com/embed/avatars/0.png";
+  let channelNameMap = null;
+  const getChannelMap = () => {
+    if (channelNameMap) return channelNameMap;
+    channelNameMap = /* @__PURE__ */ new Map();
+    for (const [, ch] of guild.channels.cache) {
+      if (ch) {
+        channelNameMap.set(ch.name.toLowerCase(), ch.id);
+      }
+    }
+    return channelNameMap;
+  };
+  return (text) => {
+    if (!text) return "";
+    let s = text.replace(/{user\.mention}/g, userInfo.mentionOrHandle).replace(/{user\.displayName}/gi, userInfo.displayName).replace(/{user\.display_name}/gi, userInfo.displayName).replace(/{user\.name}/g, userInfo.displayName).replace(/{user\.username}/g, userInfo.username).replace(/{user\.tag}/g, `@${userInfo.username}`).replace(/{user\.handle}/g, `@${userInfo.username}`).replace(/{user\.avatar}/g, userInfo.avatarUrl).replace(/{user\.pfp}/g, userInfo.avatarUrl).replace(/{user\.id}/g, userInfo.id).replace(/{server\.name}/g, serverName).replace(/{server\.member_count}/g, memberCount).replace(/{server\.icon}/g, serverIcon);
+    if (s.includes("{#")) {
+      const chMap = getChannelMap();
+      s = s.replace(/\{#\s*([^}]+?)\s*\}/g, (full, rawName) => {
+        if (/^\d{17,21}$/.test(rawName)) return `<#${rawName}>`;
+        const exact = chMap.get(rawName.toLowerCase());
+        if (exact) return `<#${exact}>`;
+        const lower = rawName.toLowerCase();
+        const kw = lower.startsWith("rule") ? "rule" : lower.startsWith("role") ? "role" : lower.startsWith("announc") ? "announc" : lower.startsWith("general") || lower.startsWith("chat") ? "chat" : null;
+        if (kw) {
+          for (const [name, id] of chMap) {
+            if (name.includes(kw) || kw === "chat" && name.includes("general")) {
+              return `<#${id}>`;
+            }
+          }
+        }
+        return full;
+      });
+    }
+    return s;
+  };
+}
+function buildGreetingEmbed(rawJson, replaceTags, userDisplayName, userPfp, defaultColor) {
+  try {
+    const raw = JSON.parse(rawJson);
+    const embed = new import_discord3.EmbedBuilder();
+    if (raw.title) {
+      const titleHeader = replaceTags(raw.title).replace(/<@!?\d+>/g, `@${userDisplayName}`);
+      embed.setTitle(titleHeader);
+    }
+    if (raw.description) embed.setDescription(replaceTags(raw.description));
+    if (raw.color) {
+      embed.setColor(parseInt(raw.color.replace("#", ""), 16) || defaultColor);
+    } else {
+      embed.setColor(defaultColor);
+    }
+    if (raw.authorName) {
+      const authorHeader = replaceTags(raw.authorName).replace(/<@!?\d+>/g, `@${userDisplayName}`);
+      embed.setAuthor({
+        name: authorHeader,
+        iconURL: raw.authorIconUrl ? replaceTags(raw.authorIconUrl) : userPfp
+      });
+    }
+    if (raw.thumbnailUrl) {
+      const thumb = replaceTags(raw.thumbnailUrl);
+      if (thumb.includes("http")) embed.setThumbnail(thumb);
+    }
+    if (raw.imageUrl) {
+      const img = replaceTags(raw.imageUrl);
+      if (img.includes("http")) embed.setImage(img);
+    }
+    if (raw.footerText) {
+      embed.setFooter({
+        text: replaceTags(raw.footerText),
+        iconURL: raw.footerIconUrl ? replaceTags(raw.footerIconUrl) : void 0
+      });
+    }
+    if (raw.fields && Array.isArray(raw.fields) && raw.fields.length > 0) {
+      const validFields = raw.fields.map((f) => ({
+        name: (replaceTags(f.name) || f.name || "Field").slice(0, 256),
+        value: (replaceTags(f.value) || f.value || "\u2014").slice(0, 1024),
+        inline: Boolean(f.inline)
+      })).filter((f) => f.name.trim().length > 0 && f.value.trim().length > 0);
+      if (validFields.length > 0) {
+        embed.addFields(validFields);
+      }
+    }
+    if (raw.timestamp) {
+      embed.setTimestamp();
+    }
+    return embed;
+  } catch (err) {
+    console.error("[Bot:Greeting] Error parsing embed JSON:", err);
+    return void 0;
+  }
+}
+
 // src/lib/discord.ts
 var DISCORD_API_ENDPOINT = "https://discord.com/api/v10";
 var DISCORD_PERMISSIONS = {
@@ -1757,13 +1901,13 @@ async function executeMassRoleCreation(guildId, entries, options) {
 
 // src/bot/commands/index.ts
 var SLASH_COMMANDS_DATA = [
-  new import_discord3.SlashCommandBuilder().setName("help").setDescription("Explore Paradox commands, features, and dashboard link"),
-  new import_discord3.SlashCommandBuilder().setName("ping").setDescription("Check bot latency and gateway connection"),
-  new import_discord3.SlashCommandBuilder().setName("dashboard").setDescription("Get a direct link to this server's web companion dashboard"),
-  new import_discord3.SlashCommandBuilder().setName("roles").setDescription("List active visual role decks and reaction roles for this server"),
-  new import_discord3.SlashCommandBuilder().setName("serverinfo").setDescription("Display server statistics and bot permission health"),
+  new import_discord4.SlashCommandBuilder().setName("help").setDescription("Explore Paradox commands, features, and dashboard link"),
+  new import_discord4.SlashCommandBuilder().setName("ping").setDescription("Check bot latency and gateway connection"),
+  new import_discord4.SlashCommandBuilder().setName("dashboard").setDescription("Get a direct link to this server's web companion dashboard"),
+  new import_discord4.SlashCommandBuilder().setName("roles").setDescription("List active visual role decks and reaction roles for this server"),
+  new import_discord4.SlashCommandBuilder().setName("serverinfo").setDescription("Display server statistics and bot permission health"),
   // 1. Specialist: Reaction Roles Command (with Multi-Mode Logic & Prerequisites)
-  new import_discord3.SlashCommandBuilder().setName("reactionrole").setDescription("Specialist: Manage emoji reaction roles with custom mode logic").addSubcommand(
+  new import_discord4.SlashCommandBuilder().setName("reactionrole").setDescription("Specialist: Manage emoji reaction roles with custom mode logic").addSubcommand(
     (sub) => sub.setName("add").setDescription("Add an emoji reaction role with specialized mode logic").addStringOption(
       (opt) => opt.setName("message_id").setDescription("The Discord Message ID").setRequired(true)
     ).addStringOption(
@@ -1780,7 +1924,7 @@ var SLASH_COMMANDS_DATA = [
     ).addRoleOption(
       (opt) => opt.setName("required_role").setDescription("Prerequisite role needed to claim this role")
     ).addChannelOption(
-      (opt) => opt.setName("channel").setDescription("The channel containing the message (defaults to current)").addChannelTypes(import_discord3.ChannelType.GuildText, import_discord3.ChannelType.GuildAnnouncement)
+      (opt) => opt.setName("channel").setDescription("The channel containing the message (defaults to current)").addChannelTypes(import_discord4.ChannelType.GuildText, import_discord4.ChannelType.GuildAnnouncement)
     ).addStringOption(
       (opt) => opt.setName("description").setDescription("Perk description displayed on claim")
     ).addStringOption(
@@ -1835,7 +1979,7 @@ var SLASH_COMMANDS_DATA = [
     )
   ),
   // 2. Specialist: Visual Role Deck Command (Interactive Clickable Buttons & Animated GIF Header)
-  new import_discord3.SlashCommandBuilder().setName("roledeck").setDescription("Specialist: Deploy interactive Visual Role Deck with buttons and banner GIF").addStringOption(
+  new import_discord4.SlashCommandBuilder().setName("roledeck").setDescription("Specialist: Deploy interactive Visual Role Deck with buttons and banner GIF").addStringOption(
     (opt) => opt.setName("title").setDescription("Title for the role panel").setRequired(true)
   ).addRoleOption(
     (opt) => opt.setName("role1").setDescription("First role to include").setRequired(true)
@@ -1854,16 +1998,16 @@ var SLASH_COMMANDS_DATA = [
   ).addStringOption(
     (opt) => opt.setName("description").setDescription("Description text above buttons")
   ).addChannelOption(
-    (opt) => opt.setName("channel").setDescription("Destination channel (defaults to current)").addChannelTypes(import_discord3.ChannelType.GuildText, import_discord3.ChannelType.GuildAnnouncement)
+    (opt) => opt.setName("channel").setDescription("Destination channel (defaults to current)").addChannelTypes(import_discord4.ChannelType.GuildText, import_discord4.ChannelType.GuildAnnouncement)
   ),
   // 3. Specialist: Social Video Fixer Command
-  new import_discord3.SlashCommandBuilder().setName("videofix").setDescription("Specialist: Social Video Embed Fixer (Twitter, TikTok, Instagram, Reddit, Bluesky, Threads)").addSubcommand(
+  new import_discord4.SlashCommandBuilder().setName("videofix").setDescription("Specialist: Social Video Embed Fixer (Twitter, TikTok, Instagram, Reddit, Bluesky, Threads)").addSubcommand(
     (sub) => sub.setName("status").setDescription("Check video fixer status, supported providers, and settings")
   ).addSubcommand(
     (sub) => sub.setName("toggle").setDescription("Enable or disable video fixer server-wide")
   ).addSubcommand(
     (sub) => sub.setName("ignore").setDescription("Mute/unmute video fixing in a specific channel").addChannelOption(
-      (opt) => opt.setName("channel").setDescription("Target channel").setRequired(true).addChannelTypes(import_discord3.ChannelType.GuildText)
+      (opt) => opt.setName("channel").setDescription("Target channel").setRequired(true).addChannelTypes(import_discord4.ChannelType.GuildText)
     )
   ).addSubcommand(
     (sub) => sub.setName("deletebutton").setDescription("Toggle the author \u{1F5D1}\uFE0F Dismiss button on fixed previews").addBooleanOption(
@@ -1871,8 +2015,8 @@ var SLASH_COMMANDS_DATA = [
     )
   ),
   // 4. Rich Embed Publisher & Editor
-  new import_discord3.SlashCommandBuilder().setName("embed").setDescription("Create or edit a rich Discord embed in any channel").addChannelOption(
-    (opt) => opt.setName("channel").setDescription("Destination channel").setRequired(true).addChannelTypes(import_discord3.ChannelType.GuildText, import_discord3.ChannelType.GuildAnnouncement)
+  new import_discord4.SlashCommandBuilder().setName("embed").setDescription("Create or edit a rich Discord embed in any channel").addChannelOption(
+    (opt) => opt.setName("channel").setDescription("Destination channel").setRequired(true).addChannelTypes(import_discord4.ChannelType.GuildText, import_discord4.ChannelType.GuildAnnouncement)
   ).addStringOption(
     (opt) => opt.setName("title").setDescription("Embed title").setRequired(true)
   ).addStringOption(
@@ -1887,15 +2031,15 @@ var SLASH_COMMANDS_DATA = [
     (opt) => opt.setName("thumbnail").setDescription("Small top-right thumbnail icon URL")
   ),
   // 5. AURA Feature 1: Clickable Server Invite Embed
-  new import_discord3.SlashCommandBuilder().setName("postinvite").setDescription("Post a stylish server invite embed with native preview").addStringOption(
+  new import_discord4.SlashCommandBuilder().setName("postinvite").setDescription("Post a stylish server invite embed with native preview").addStringOption(
     (opt) => opt.setName("custom_message").setDescription("Custom message or tagline for the invite embed")
   ).addChannelOption(
-    (opt) => opt.setName("channel").setDescription("Channel to post the invite into (defaults to current channel)").addChannelTypes(import_discord3.ChannelType.GuildText, import_discord3.ChannelType.GuildAnnouncement)
+    (opt) => opt.setName("channel").setDescription("Channel to post the invite into (defaults to current channel)").addChannelTypes(import_discord4.ChannelType.GuildText, import_discord4.ChannelType.GuildAnnouncement)
   ).addStringOption(
     (opt) => opt.setName("invite_url").setDescription("Override custom invite URL (e.g. https://discord.gg/yourcode)")
   ),
   // 6. AURA Feature 2: Make It a GIF
-  new import_discord3.SlashCommandBuilder().setName("gif").setDescription("Convert a static image into an animated GIF with neon effects").addAttachmentOption(
+  new import_discord4.SlashCommandBuilder().setName("gif").setDescription("Convert a static image into an animated GIF with neon effects").addAttachmentOption(
     (opt) => opt.setName("image").setDescription("Upload a static image to animate (PNG, JPG, WEBP)")
   ).addStringOption(
     (opt) => opt.setName("url").setDescription("Or provide a direct image URL to animate")
@@ -1907,7 +2051,7 @@ var SLASH_COMMANDS_DATA = [
     )
   ),
   // 7. AURA Feature 3: Make It a Quote (Photo Quote with User Avatar & Message)
-  new import_discord3.SlashCommandBuilder().setName("quote").setDescription("Turn a message or text into an AURA photo quote with the user's avatar").addStringOption(
+  new import_discord4.SlashCommandBuilder().setName("quote").setDescription("Turn a message or text into an AURA photo quote with the user's avatar").addStringOption(
     (opt) => opt.setName("quote").setDescription("Quote text to display (or leave blank if providing message ID/link)")
   ).addStringOption(
     (opt) => opt.setName("message").setDescription("Discord Message ID or Link to quote directly")
@@ -1919,7 +2063,7 @@ var SLASH_COMMANDS_DATA = [
     (opt) => opt.setName("background").setDescription("Optional custom background image attachment")
   ),
   // 8. AURA Feature 4: Animated Quote
-  new import_discord3.SlashCommandBuilder().setName("animatedquote").setDescription("Generate an animated glowing quote card GIF with user photo").addStringOption(
+  new import_discord4.SlashCommandBuilder().setName("animatedquote").setDescription("Generate an animated glowing quote card GIF with user photo").addStringOption(
     (opt) => opt.setName("quote").setDescription("Quote text to display (or leave blank if providing message ID/link)")
   ).addStringOption(
     (opt) => opt.setName("message").setDescription("Discord Message ID or Link to quote directly")
@@ -1931,9 +2075,9 @@ var SLASH_COMMANDS_DATA = [
     (opt) => opt.setName("background").setDescription("Optional custom background image attachment")
   ),
   // 9. Context Menu: Right-Click Any Message -> Apps -> "Quote Message"
-  new import_discord3.ContextMenuCommandBuilder().setName("Quote Message").setType(import_discord3.ApplicationCommandType.Message),
+  new import_discord4.ContextMenuCommandBuilder().setName("Quote Message").setType(import_discord4.ApplicationCommandType.Message),
   // 10. Typable / Interactive Announcement with Discussion Thread
-  new import_discord3.SlashCommandBuilder().setName("announce").setDescription("Broadcast an announcement with an optional discussion thread for typing ideas").setDefaultMemberPermissions(import_discord3.PermissionsBitField.Flags.ManageGuild).addChannelOption(
+  new import_discord4.SlashCommandBuilder().setName("announce").setDescription("Broadcast an announcement with an optional discussion thread for typing ideas").setDefaultMemberPermissions(import_discord4.PermissionsBitField.Flags.ManageGuild).addChannelOption(
     (opt) => opt.setName("channel").setDescription("Target channel for the announcement").setRequired(true)
   ).addStringOption(
     (opt) => opt.setName("message").setDescription("Announcement message text").setRequired(true)
@@ -1961,7 +2105,7 @@ var SLASH_COMMANDS_DATA = [
     (opt) => opt.setName("poll_multiselect").setDescription("Allow members to pick multiple poll options (default: false)")
   ),
   // 13. Server-Specific Bot Avatar (PFP) & Nickname
-  new import_discord3.SlashCommandBuilder().setName("setpfp").setDescription("Change Paradox's profile picture (logo) or nickname for this specific server").setDefaultMemberPermissions(import_discord3.PermissionsBitField.Flags.ManageGuild).addAttachmentOption(
+  new import_discord4.SlashCommandBuilder().setName("setpfp").setDescription("Change Paradox's profile picture (logo) or nickname for this specific server").setDefaultMemberPermissions(import_discord4.PermissionsBitField.Flags.ManageGuild).addAttachmentOption(
     (opt) => opt.setName("image").setDescription("Upload a new logo image or GIF for this server")
   ).addStringOption(
     (opt) => opt.setName("image_url").setDescription("Direct image or GIF URL for Paradox's logo in this server")
@@ -1971,7 +2115,7 @@ var SLASH_COMMANDS_DATA = [
     (opt) => opt.setName("reset").setDescription("Reset Paradox's logo back to default in this server")
   ),
   // 14. Create Styled Role (Solid, 2-Color Gradient, Holographic + Role Icon)
-  new import_discord3.SlashCommandBuilder().setName("makerole").setDescription("Create a new server role with Solid, 2-Color Gradient, or Holographic style and optional icon").setDefaultMemberPermissions(import_discord3.PermissionsBitField.Flags.ManageRoles).addStringOption(
+  new import_discord4.SlashCommandBuilder().setName("makerole").setDescription("Create a new server role with Solid, 2-Color Gradient, or Holographic style and optional icon").setDefaultMemberPermissions(import_discord4.PermissionsBitField.Flags.ManageRoles).addStringOption(
     (opt) => opt.setName("name").setDescription("Name of the role to create").setRequired(true)
   ).addStringOption(
     (opt) => opt.setName("style").setDescription("Role color style").setRequired(true).addChoices(
@@ -1995,7 +2139,7 @@ var SLASH_COMMANDS_DATA = [
     (opt) => opt.setName("mentionable").setDescription("Allow anyone to @mention this role")
   ),
   // 15. Mass Create Roles from Text / List
-  new import_discord3.SlashCommandBuilder().setName("massrole").setDescription("Create many roles at once from text like: Role Name, #Color1, #Color2").setDefaultMemberPermissions(import_discord3.PermissionsBitField.Flags.ManageRoles).addStringOption(
+  new import_discord4.SlashCommandBuilder().setName("massrole").setDescription("Create many roles at once from text like: Role Name, #Color1, #Color2").setDefaultMemberPermissions(import_discord4.PermissionsBitField.Flags.ManageRoles).addStringOption(
     (opt) => opt.setName("roles").setDescription("Paste role lines (e.g. Cotton Candy, #FF9A9E, #FECFEF) or leave blank for multi-line popup")
   ).addAttachmentOption(
     (opt) => opt.setName("file").setDescription("Optional .txt or .csv file containing your role list")
@@ -2012,7 +2156,7 @@ var SLASH_COMMANDS_DATA = [
     (opt) => opt.setName("mentionable").setDescription("Allow anyone to @mention these roles")
   ),
   // 16. Total Bot Diagnosis, Deduplication & Auto-Fix
-  new import_discord3.SlashCommandBuilder().setName("autofix").setDescription("Run a full diagnosis, remove duplicate commands, sync DB & permissions, and auto-fix issues").setDefaultMemberPermissions(import_discord3.PermissionsBitField.Flags.ManageGuild)
+  new import_discord4.SlashCommandBuilder().setName("autofix").setDescription("Run a full diagnosis, remove duplicate commands, sync DB & permissions, and auto-fix issues").setDefaultMemberPermissions(import_discord4.PermissionsBitField.Flags.ManageGuild)
 ];
 async function resolveMessageFromInput(channel, input) {
   if (!input) return null;
@@ -2069,16 +2213,16 @@ async function resolveMentionsToNames(text, guild) {
 async function handleSlashCommand(interaction) {
   const { commandName, guildId, guild, client, memberPermissions } = interaction;
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-  const isManager = memberPermissions?.has(import_discord3.PermissionsBitField.Flags.ManageGuild) || memberPermissions?.has(import_discord3.PermissionsBitField.Flags.Administrator);
+  const isManager = memberPermissions?.has(import_discord4.PermissionsBitField.Flags.ManageGuild) || memberPermissions?.has(import_discord4.PermissionsBitField.Flags.Administrator);
   if (commandName === "ping") {
     const ping = client.ws.ping;
-    const embed = new import_discord3.EmbedBuilder().setColor(5763719).setTitle("\u{1F3D3} Pong!").setDescription(`Gateway WebSocket Latency: **${ping}ms**`).setTimestamp();
+    const embed = new import_discord4.EmbedBuilder().setColor(5763719).setTitle("\u{1F3D3} Pong!").setDescription(`Gateway WebSocket Latency: **${ping}ms**`).setTimestamp();
     return interaction.reply({ embeds: [embed] });
   }
   if (commandName === "help") {
-    const config = guildId ? await prisma.guildConfig.findUnique({ where: { id: guildId } }).catch(() => null) : null;
+    const config = guildId ? await getGreetingConfigFast(guildId) : null;
     const prefix = config?.prefix || "$";
-    const embed = new import_discord3.EmbedBuilder().setColor(5793266).setTitle("\u{1F916} Paradox Specialist Bot \u2014 Features & Commands").setDescription(
+    const embed = new import_discord4.EmbedBuilder().setColor(5793266).setTitle("\u{1F916} Paradox Specialist Bot \u2014 Features & Commands").setDescription(
       `Paradox is a dual-specialist bot built for **Visual Role Decks & Reaction Roles** and **High-Performance Social Video Link Fixes**.
 
 Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
@@ -2112,32 +2256,31 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
         value: "`/postinvite [message] [channel] [url]` \u2014 Staff: Post branded invite embed & native preview\n`/gif <image|url> [style]` \u2014 Transform a static picture into an animated GIF\n`/quote <quote> [author] [background]` \u2014 Generate an AURA quote card image\n`/animatedquote <quote> [author] [background]` \u2014 Generate an animated glowing quote card GIF"
       }
     ).setFooter({ text: "Paradox \u2022 Specialist Discord Bot" }).setTimestamp();
-    const row = new import_discord3.ActionRowBuilder().addComponents(
-      new import_discord3.ButtonBuilder().setLabel("Open Web Dashboard").setStyle(import_discord3.ButtonStyle.Link).setURL(guildId ? `${appUrl}/dashboard/${guildId}` : `${appUrl}/dashboard`)
+    const row = new import_discord4.ActionRowBuilder().addComponents(
+      new import_discord4.ButtonBuilder().setLabel("Open Web Dashboard").setStyle(import_discord4.ButtonStyle.Link).setURL(guildId ? `${appUrl}/dashboard/${guildId}` : `${appUrl}/dashboard`)
     );
     return interaction.reply({ embeds: [embed], components: [row] });
   }
   if (commandName === "reactionrole") {
     if (!guild || !guildId) return interaction.reply({ content: "Must be used in a server.", ephemeral: true });
+    await interaction.deferReply({ ephemeral: true });
     const subcommand = interaction.options.getSubcommand();
     if (subcommand === "list") {
       const mappings = await prisma.reactionRole.findMany({ where: { guildId } }).catch(() => []);
       if (mappings.length === 0) {
-        return interaction.reply({
-          content: "No reaction roles configured yet. Use `/reactionrole add` or `/roledeck`!",
-          ephemeral: true
+        return interaction.editReply({
+          content: "No reaction roles configured yet. Use `/reactionrole add` or `/roledeck`!"
         });
       }
       const listText = mappings.map(
         (m) => `\u2022 ${m.emoji} **${m.roleName}** [Mode: \`${m.mode || "TOGGLE"}\`] in <#${m.channelId}> \u2014 Msg: \`${m.messageId}\``
       ).join("\n");
-      const embed = new import_discord3.EmbedBuilder().setColor(5793266).setTitle(`\u{1F3AD} Active Reaction Roles (${mappings.length})`).setDescription(listText).setTimestamp();
-      return interaction.reply({ embeds: [embed], ephemeral: true });
+      const embed = new import_discord4.EmbedBuilder().setColor(5793266).setTitle(`\u{1F3AD} Active Reaction Roles (${mappings.length})`).setDescription(listText).setTimestamp();
+      return interaction.editReply({ embeds: [embed] });
     }
     if (!isManager) {
-      return interaction.reply({
-        content: "\u26D4 You need the **Manage Server** permission to configure reaction roles.",
-        ephemeral: true
+      return interaction.editReply({
+        content: "\u26D4 You need the **Manage Server** permission to configure reaction roles."
       });
     }
     if (subcommand === "clean") {
@@ -2150,7 +2293,7 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
           purged++;
         }
       }
-      return interaction.reply({ content: `\u{1F9F9} Cleaned up **${purged}** orphaned role mapping(s).`, ephemeral: true });
+      return interaction.editReply({ content: `\u{1F9F9} Cleaned up **${purged}** orphaned role mapping(s).` });
     }
     if (subcommand === "add") {
       const messageId = interaction.options.getString("message_id", true).trim();
@@ -2162,19 +2305,18 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
       const badgeUrl = interaction.options.getString("badge_url");
       const celebrationGif = interaction.options.getString("celebration_gif");
       const targetChannel = interaction.options.getChannel("channel") || interaction.channel;
-      if (!targetChannel) return interaction.reply({ content: "Invalid channel.", ephemeral: true });
-      const botMember = await guild.members.fetchMe().catch(() => null);
-      if (!botMember || !botMember.permissions.has(import_discord3.PermissionsBitField.Flags.ManageRoles)) {
-        return interaction.reply({ content: "\u274C Bot lacks **Manage Roles** permission.", ephemeral: true });
+      if (!targetChannel) return interaction.editReply({ content: "Invalid channel." });
+      const botMember = guild.members.me || await guild.members.fetchMe().catch(() => null);
+      if (!botMember || !botMember.permissions.has(import_discord4.PermissionsBitField.Flags.ManageRoles)) {
+        return interaction.editReply({ content: "\u274C Bot lacks **Manage Roles** permission." });
       }
       if (role.position >= botMember.roles.highest.position) {
-        return interaction.reply({
-          content: `\u274C Role Hierarchy Error: **${role.name}** is higher than or equal to the bot's role. Drag the bot's role above **${role.name}** in Server Settings.`,
-          ephemeral: true
+        return interaction.editReply({
+          content: `\u274C Role Hierarchy Error: **${role.name}** is higher than or equal to the bot's role. Drag the bot's role above **${role.name}** in Server Settings.`
         });
       }
       if (role.managed) {
-        return interaction.reply({ content: "\u274C Cannot assign managed / integration roles.", ephemeral: true });
+        return interaction.editReply({ content: "\u274C Cannot assign managed / integration roles." });
       }
       try {
         const msg = await targetChannel.messages.fetch(messageId).catch(() => null);
@@ -2197,14 +2339,14 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
           confirmGif: celebrationGif || null
         }
       });
-      const embed = new import_discord3.EmbedBuilder().setColor(5763719).setTitle("\u2705 Reaction Role Configured!").setDescription(
+      const embed = new import_discord4.EmbedBuilder().setColor(5763719).setTitle("\u2705 Reaction Role Configured!").setDescription(
         `Reacting with ${emoji} on message \`${messageId}\` will assign **${role.name}**.
 
 \u2022 **Mode:** \`${mode}\`
 ` + (requiredRole ? `\u2022 **Prerequisite:** Requires <@&${requiredRole.id}>
 ` : "") + (desc ? `\u2022 **Perks:** ${desc}` : "")
       ).setTimestamp();
-      return interaction.reply({ embeds: [embed] });
+      return interaction.editReply({ embeds: [embed] });
     }
     if (subcommand === "remove") {
       const messageId = interaction.options.getString("message_id", true).trim();
@@ -2212,9 +2354,8 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
       const deleted = await prisma.reactionRole.deleteMany({
         where: { guildId, messageId, emoji }
       });
-      return interaction.reply({
-        content: `\u2705 Removed ${deleted.count} mapping(s) for ${emoji} on message \`${messageId}\`.`,
-        ephemeral: true
+      return interaction.editReply({
+        content: `\u2705 Removed ${deleted.count} mapping(s) for ${emoji} on message \`${messageId}\`.`
       });
     }
     if (subcommand === "setmode") {
@@ -2225,12 +2366,11 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
         data: { mode: newMode }
       });
       if (updated.count === 0) {
-        return interaction.reply({
-          content: `\u26A0\uFE0F No reaction roles found on message \`${messageId}\`.`,
-          ephemeral: true
+        return interaction.editReply({
+          content: `\u26A0\uFE0F No reaction roles found on message \`${messageId}\`.`
         });
       }
-      return interaction.reply({
+      return interaction.editReply({
         content: `\u2705 Successfully updated **${updated.count}** role mapping(s) on message \`${messageId}\` to mode **\`${newMode}\`**!`
       });
     }
@@ -2243,12 +2383,11 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
         data: { requiredRoleId: reqRole.id }
       });
       if (updated.count === 0) {
-        return interaction.reply({
-          content: `\u26A0\uFE0F No mapping found for role **${targetRole.name}** on message \`${messageId}\`.`,
-          ephemeral: true
+        return interaction.editReply({
+          content: `\u26A0\uFE0F No mapping found for role **${targetRole.name}** on message \`${messageId}\`.`
         });
       }
-      return interaction.reply({
+      return interaction.editReply({
         content: `\u{1F512} **Restriction Enabled:** Members now require <@&${reqRole.id}> to claim **${targetRole.name}** on message \`${messageId}\`.`
       });
     }
@@ -2259,7 +2398,7 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
         where: { guildId, messageId, roleId: targetRole.id },
         data: { requiredRoleId: null }
       });
-      return interaction.reply({
+      return interaction.editReply({
         content: `\u{1F513} **Restriction Removed:** Anyone can now claim **${targetRole.name}** on message \`${messageId}\`.`
       });
     }
@@ -2270,9 +2409,8 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
         where: { guildId, messageId }
       });
       if (mappings.length === 0) {
-        return interaction.reply({
-          content: `\u26A0\uFE0F No role deck found matching Message ID \`${messageId}\`.`,
-          ephemeral: true
+        return interaction.editReply({
+          content: `\u26A0\uFE0F No role deck found matching Message ID \`${messageId}\`.`
         });
       }
       const count = mappings.length;
@@ -2290,7 +2428,7 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
       await prisma.reactionRole.deleteMany({
         where: { guildId, messageId }
       });
-      return interaction.reply({
+      return interaction.editReply({
         content: `\u{1F5D1}\uFE0F **Role Deck Deleted:** Removed all **${count}** role mapping(s) from message \`${messageId}\`${deleteMessage ? " and deleted the Discord message" : ""}!`
       });
     }
@@ -2318,7 +2456,7 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
       const deleted = await prisma.reactionRole.deleteMany({
         where: { guildId }
       });
-      return interaction.reply({
+      return interaction.editReply({
         content: `\u{1F9F9} **Purge Complete:** Successfully deleted all **${deleted.count}** reaction role mappings and decks in this server${deleteMessages ? " and deleted their Discord messages" : ""}!`
       });
     }
@@ -2326,13 +2464,14 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
   if (commandName === "roledeck") {
     if (!guild || !guildId) return interaction.reply({ content: "Must be used in a server.", ephemeral: true });
     if (!isManager) return interaction.reply({ content: "\u26D4 You need the **Manage Server** permission.", ephemeral: true });
+    await interaction.deferReply({ ephemeral: true });
     const title = interaction.options.getString("title", true);
     const desc = interaction.options.getString("description") || "Click the buttons below to claim or remove roles:";
     const mode = interaction.options.getString("mode") || "TOGGLE";
     const requiredRole = interaction.options.getRole("required_role");
     const bannerGif = interaction.options.getString("banner_gif");
     const targetChannel = interaction.options.getChannel("channel") || interaction.channel;
-    if (!targetChannel) return interaction.reply({ content: "Invalid channel.", ephemeral: true });
+    if (!targetChannel) return interaction.editReply({ content: "Invalid channel." });
     const deckRoles = [];
     const r1 = interaction.options.getRole("role1", true);
     const e1 = interaction.options.getString("emoji1", true);
@@ -2344,20 +2483,19 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
     const e3 = interaction.options.getString("emoji3");
     if (r3 && e3) deckRoles.push({ role: r3, emoji: e3 });
     const botMember = await guild.members.fetchMe().catch(() => null);
-    if (!botMember || !botMember.permissions.has(import_discord3.PermissionsBitField.Flags.ManageRoles)) {
-      return interaction.reply({ content: "\u274C Bot lacks **Manage Roles** permission.", ephemeral: true });
+    if (!botMember || !botMember.permissions.has(import_discord4.PermissionsBitField.Flags.ManageRoles)) {
+      return interaction.editReply({ content: "\u274C Bot lacks **Manage Roles** permission." });
     }
     for (const item of deckRoles) {
       if (item.role.position >= botMember.roles.highest.position) {
-        return interaction.reply({
-          content: `\u274C Role Hierarchy Error: **${item.role.name}** is higher than or equal to the bot's role.`,
-          ephemeral: true
+        return interaction.editReply({
+          content: `\u274C Role Hierarchy Error: **${item.role.name}** is higher than or equal to the bot's role.`
         });
       }
     }
-    const embed = new import_discord3.EmbedBuilder().setColor(5793266).setTitle(`\u2728 ${title}`).setDescription(desc).setFooter({ text: `Paradox Role Deck \u2022 Mode: ${mode}` }).setTimestamp();
+    const embed = new import_discord4.EmbedBuilder().setColor(5793266).setTitle(`\u2728 ${title}`).setDescription(desc).setFooter({ text: `Paradox Role Deck \u2022 Mode: ${mode}` }).setTimestamp();
     if (bannerGif) embed.setImage(bannerGif);
-    const row = new import_discord3.ActionRowBuilder();
+    const row = new import_discord4.ActionRowBuilder();
     for (const item of deckRoles) {
       embed.addFields({
         name: `${item.emoji} ${item.role.name}`,
@@ -2365,7 +2503,7 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
         inline: true
       });
       row.addComponents(
-        new import_discord3.ButtonBuilder().setCustomId(`rr_role_${item.role.id}`).setLabel(item.role.name).setStyle(import_discord3.ButtonStyle.Primary)
+        new import_discord4.ButtonBuilder().setCustomId(`rr_role_${item.role.id}`).setLabel(item.role.name).setStyle(import_discord4.ButtonStyle.Primary)
       );
     }
     const sentMsg = await targetChannel.send({ embeds: [embed], components: [row] });
@@ -2385,13 +2523,13 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
         }
       });
     }
-    return interaction.reply({
-      content: `\u{1F389} Visual Role Deck deployed to <#${targetChannel.id}> with mode \`${mode}\`!`,
-      ephemeral: true
+    return interaction.editReply({
+      content: `\u{1F389} Visual Role Deck deployed to <#${targetChannel.id}> with mode \`${mode}\`!`
     });
   }
   if (commandName === "videofix") {
     if (!guild || !guildId) return interaction.reply({ content: "Must be used in a server.", ephemeral: true });
+    await interaction.deferReply({ ephemeral: true });
     const subcommand = interaction.options.getSubcommand();
     const config = await prisma.guildConfig.findUnique({ where: { id: guildId } }).catch(() => null);
     if (subcommand === "status") {
@@ -2402,23 +2540,23 @@ Command Prefix: \`${prefix}\` | Slash Commands: \`/\``
         if (config?.videoFixerProviders) providers = JSON.parse(config.videoFixerProviders);
       } catch {
       }
-      const embed = new import_discord3.EmbedBuilder().setColor(enabled ? 5763719 : 15548997).setTitle("\u{1F3A5} Specialist: Social Video Fixer Engine").setDescription(
+      const embed = new import_discord4.EmbedBuilder().setColor(enabled ? 5763719 : 15548997).setTitle("\u{1F3A5} Specialist: Social Video Fixer Engine").setDescription(
         `Status: **${enabled ? "Active \u2705" : "Disabled \u274C"}**
 Author Dismiss Button: **${deleteBtn ? "Enabled \u{1F5D1}\uFE0F" : "Disabled"}**`
       ).addFields({
         name: "Supported Platforms",
         value: providers.map((p) => `\u2022 **${p.toUpperCase()}**`).join("\n")
       }).setTimestamp();
-      return interaction.reply({ embeds: [embed] });
+      return interaction.editReply({ embeds: [embed] });
     }
-    if (!isManager) return interaction.reply({ content: "\u26D4 You need **Manage Server** permission.", ephemeral: true });
+    if (!isManager) return interaction.editReply({ content: "\u26D4 You need **Manage Server** permission." });
     if (subcommand === "toggle") {
       const current = config?.videoFixerEnabled ?? true;
       const updated = await prisma.guildConfig.update({
         where: { id: guildId },
         data: { videoFixerEnabled: !current }
       });
-      return interaction.reply({
+      return interaction.editReply({
         content: `\u{1F3A5} Video Fixer is now **${updated.videoFixerEnabled ? "Enabled \u2705" : "Disabled \u274C"}**!`
       });
     }
@@ -2428,7 +2566,7 @@ Author Dismiss Button: **${deleteBtn ? "Enabled \u{1F5D1}\uFE0F" : "Disabled"}**
         where: { id: guildId },
         data: { videoFixerDeleteButton: enabled }
       });
-      return interaction.reply({
+      return interaction.editReply({
         content: `\u{1F5D1}\uFE0F Author Dismiss Button is now **${enabled ? "Enabled" : "Disabled"}**.`
       });
     }
@@ -2445,20 +2583,21 @@ Author Dismiss Button: **${deleteBtn ? "Enabled \u{1F5D1}\uFE0F" : "Disabled"}**
           where: { id: guildId },
           data: { videoFixerIgnoredChannels: JSON.stringify(ignored) }
         });
-        return interaction.reply({ content: `\u2705 <#${targetChannel.id}> is now **unignored**.` });
+        return interaction.editReply({ content: `\u2705 <#${targetChannel.id}> is now **unignored**.` });
       } else {
         ignored.push(targetChannel.id);
         await prisma.guildConfig.update({
           where: { id: guildId },
           data: { videoFixerIgnoredChannels: JSON.stringify(ignored) }
         });
-        return interaction.reply({ content: `\u{1F507} <#${targetChannel.id}> is now **ignored**.` });
+        return interaction.editReply({ content: `\u{1F507} <#${targetChannel.id}> is now **ignored**.` });
       }
     }
   }
   if (commandName === "embed") {
     if (!guild || !guildId) return interaction.reply({ content: "Must be used in a server.", ephemeral: true });
     if (!isManager) return interaction.reply({ content: "\u26D4 You need the **Manage Server** permission.", ephemeral: true });
+    await interaction.deferReply({ ephemeral: true });
     const targetChannel = interaction.options.getChannel("channel", true);
     const title = interaction.options.getString("title", true);
     const description = interaction.options.getString("description", true);
@@ -2466,7 +2605,7 @@ Author Dismiss Button: **${deleteBtn ? "Enabled \u{1F5D1}\uFE0F" : "Disabled"}**
     const colorHex = interaction.options.getString("color") || "#5865F2";
     const image = interaction.options.getString("image");
     const thumbnail = interaction.options.getString("thumbnail");
-    const embed = new import_discord3.EmbedBuilder().setTitle(title).setDescription(description).setTimestamp();
+    const embed = new import_discord4.EmbedBuilder().setTitle(title).setDescription(description).setTimestamp();
     try {
       embed.setColor(parseInt(colorHex.replace("#", ""), 16));
     } catch {
@@ -2477,21 +2616,18 @@ Author Dismiss Button: **${deleteBtn ? "Enabled \u{1F5D1}\uFE0F" : "Disabled"}**
     if (messageId && messageId.trim()) {
       const targetMsg = await targetChannel.messages.fetch(messageId.trim()).catch(() => null);
       if (!targetMsg) {
-        return interaction.reply({
-          content: `\u274C Could not find message \`${messageId.trim()}\` in <#${targetChannel.id}>. Make sure the message exists in this channel.`,
-          ephemeral: true
+        return interaction.editReply({
+          content: `\u274C Could not find message \`${messageId.trim()}\` in <#${targetChannel.id}>. Make sure the message exists in this channel.`
         });
       }
       if (targetMsg.author.id !== client.user?.id) {
-        return interaction.reply({
-          content: `\u274C Paradox can only edit embed messages sent by Paradox itself.`,
-          ephemeral: true
+        return interaction.editReply({
+          content: `\u274C Paradox can only edit embed messages sent by Paradox itself.`
         });
       }
       await targetMsg.edit({ embeds: [embed] });
-      return interaction.reply({
-        content: `\u2705 Successfully edited embed for message \`${messageId.trim()}\` in <#${targetChannel.id}>!`,
-        ephemeral: true
+      return interaction.editReply({
+        content: `\u2705 Successfully edited embed for message \`${messageId.trim()}\` in <#${targetChannel.id}>!`
       });
     }
     const sent = await targetChannel.send({
@@ -2499,16 +2635,15 @@ Author Dismiss Button: **${deleteBtn ? "Enabled \u{1F5D1}\uFE0F" : "Disabled"}**
       embeds: [embed],
       allowedMentions: { parse: ["everyone", "roles", "users"] }
     });
-    return interaction.reply({
-      content: `\u2705 Embed published to <#${targetChannel.id}>! (Message ID: \`${sent.id}\`)`,
-      ephemeral: true
+    return interaction.editReply({
+      content: `\u2705 Embed published to <#${targetChannel.id}>! (Message ID: \`${sent.id}\`)`
     });
   }
   if (commandName === "dashboard") {
     const dashboardUrl = guildId ? `${appUrl}/dashboard/${guildId}` : `${appUrl}/dashboard`;
-    const embed = new import_discord3.EmbedBuilder().setColor(5793266).setTitle("\u2699\uFE0F Server Dashboard").setDescription(`Configure Paradox for **${guild?.name}**:`).setTimestamp();
-    const row = new import_discord3.ActionRowBuilder().addComponents(
-      new import_discord3.ButtonBuilder().setLabel("Open Web Dashboard").setStyle(import_discord3.ButtonStyle.Link).setURL(dashboardUrl)
+    const embed = new import_discord4.EmbedBuilder().setColor(5793266).setTitle("\u2699\uFE0F Server Dashboard").setDescription(`Configure Paradox for **${guild?.name}**:`).setTimestamp();
+    const row = new import_discord4.ActionRowBuilder().addComponents(
+      new import_discord4.ButtonBuilder().setLabel("Open Web Dashboard").setStyle(import_discord4.ButtonStyle.Link).setURL(dashboardUrl)
     );
     return interaction.reply({ embeds: [embed], components: [row] });
   }
@@ -2516,7 +2651,7 @@ Author Dismiss Button: **${deleteBtn ? "Enabled \u{1F5D1}\uFE0F" : "Disabled"}**
     if (!guild) return interaction.reply({ content: "Must be used in a server.", ephemeral: true });
     const botMember = await guild.members.fetchMe().catch(() => null);
     const botRoleName = botMember?.roles.highest.name || "None";
-    const embed = new import_discord3.EmbedBuilder().setColor(5793266).setTitle(`\u{1F4CA} Server Info: ${guild.name}`).setThumbnail(guild.iconURL() || null).addFields(
+    const embed = new import_discord4.EmbedBuilder().setColor(5793266).setTitle(`\u{1F4CA} Server Info: ${guild.name}`).setThumbnail(guild.iconURL() || null).addFields(
       { name: "Server ID", value: guild.id, inline: true },
       { name: "Total Members", value: `${guild.memberCount}`, inline: true },
       { name: "Bot Role", value: botRoleName, inline: true }
@@ -2576,7 +2711,7 @@ Author Dismiss Button: **${deleteBtn ? "Enabled \u{1F5D1}\uFE0F" : "Disabled"}**
     const serverIcon = guild.iconURL({ size: 512 });
     const defaultTagline = "Enter the Aura. Find your people. Make memories.";
     const descriptionText = customMessage?.trim() || defaultTagline;
-    const embed = new import_discord3.EmbedBuilder().setColor(9133302).setTitle(`\u2728 Welcome to ${serverName}`).setURL(inviteUrl).setDescription(
+    const embed = new import_discord4.EmbedBuilder().setColor(9133302).setTitle(`\u2728 Welcome to ${serverName}`).setURL(inviteUrl).setDescription(
       `**${descriptionText}**
 
 Click the title above or the button below to enter **${serverName}**!
@@ -2593,8 +2728,8 @@ Click the title above or the button below to enter **${serverName}**!
     if (bannerUrl) {
       embed.setImage(bannerUrl);
     }
-    const row = new import_discord3.ActionRowBuilder().addComponents(
-      new import_discord3.ButtonBuilder().setLabel(`Join ${serverName}`).setStyle(import_discord3.ButtonStyle.Link).setURL(inviteUrl).setEmoji("\u{1F680}")
+    const row = new import_discord4.ActionRowBuilder().addComponents(
+      new import_discord4.ButtonBuilder().setLabel(`Join ${serverName}`).setStyle(import_discord4.ButtonStyle.Link).setURL(inviteUrl).setEmoji("\u{1F680}")
     );
     try {
       await targetChannel.send({
@@ -2648,7 +2783,7 @@ Click the title above or the button below to enter **${serverName}**!
         imageBuffer = await fetchSafeImageBuffer(url, 8 * 1024 * 1024);
       }
       const gifBuffer = await makeImageIntoGif(imageBuffer, style);
-      const fileAttachment = new import_discord3.AttachmentBuilder(gifBuffer, { name: "aura-animated.gif" });
+      const fileAttachment = new import_discord4.AttachmentBuilder(gifBuffer, { name: "aura-animated.gif" });
       return interaction.editReply({
         content: `\u2728 **Animated GIF Ready!** (Style: \`${style}\`)`,
         files: [fileAttachment]
@@ -2789,7 +2924,7 @@ Click the title above or the button below to enter **${serverName}**!
           serverName: guild?.name,
           timestamp
         });
-        const fileAttachment = new import_discord3.AttachmentBuilder(gifBuffer, { name: "aura-animated-quote.gif" });
+        const fileAttachment = new import_discord4.AttachmentBuilder(gifBuffer, { name: "aura-animated-quote.gif" });
         return interaction.editReply({
           content: `\u2728 **Animated Quote by @${replyAuthor}**`,
           files: [fileAttachment]
@@ -2804,7 +2939,7 @@ Click the title above or the button below to enter **${serverName}**!
           serverName: guild?.name,
           timestamp
         });
-        const fileAttachment = new import_discord3.AttachmentBuilder(cardBuffer, { name: "aura-quote.png" });
+        const fileAttachment = new import_discord4.AttachmentBuilder(cardBuffer, { name: "aura-quote.png" });
         return interaction.editReply({
           content: `\u{1F4DC} **Quote by @${replyAuthor}**`,
           files: [fileAttachment]
@@ -2857,16 +2992,16 @@ Click the title above or the button below to enter **${serverName}**!
     let components = void 0;
     if (allowTyping) {
       components = [
-        new import_discord3.ActionRowBuilder().addComponents(
-          new import_discord3.ButtonBuilder().setCustomId(`announcement_idea_${announcementId}`).setLabel("\u{1F4A1} Type Your Idea / Feedback").setStyle(import_discord3.ButtonStyle.Primary).setEmoji("\u{1F4A1}")
+        new import_discord4.ActionRowBuilder().addComponents(
+          new import_discord4.ButtonBuilder().setCustomId(`announcement_idea_${announcementId}`).setLabel("\u{1F4A1} Type Your Idea / Feedback").setStyle(import_discord4.ButtonStyle.Primary).setEmoji("\u{1F4A1}")
         )
       ];
     }
     const files = [];
     if (imageAttachment) {
-      files.push(new import_discord3.AttachmentBuilder(imageAttachment.url, { name: imageAttachment.name || "announcement.png" }));
+      files.push(new import_discord4.AttachmentBuilder(imageAttachment.url, { name: imageAttachment.name || "announcement.png" }));
     } else if (imageUrl) {
-      files.push(new import_discord3.AttachmentBuilder(imageUrl, { name: "announcement.gif" }));
+      files.push(new import_discord4.AttachmentBuilder(imageUrl, { name: "announcement.gif" }));
     }
     try {
       const sentMsg = await channel.send({
@@ -2954,7 +3089,7 @@ Type your event ideas, thoughts, and suggestions below, or click the **\u{1F4A1}
         imageUrl: resetLogo ? void 0 : targetImageUrl || void 0,
         nick: nicknameInput !== null ? nicknameInput : void 0
       });
-      const embed = new import_discord3.EmbedBuilder().setColor(5793266).setTitle("\u{1F5BC}\uFE0F Server Bot Profile Updated").setThumbnail(updatedProfile.displayAvatarUrl).setDescription(
+      const embed = new import_discord4.EmbedBuilder().setColor(5793266).setTitle("\u{1F5BC}\uFE0F Server Bot Profile Updated").setThumbnail(updatedProfile.displayAvatarUrl).setDescription(
         resetLogo ? `\u2705 Reset **Paradox**'s logo in **${guild.name}** back to the default global avatar.` : targetImageUrl ? `\u2705 Updated **Paradox**'s profile picture in **${guild.name}**!` : `\u2705 Updated **Paradox**'s nickname in **${guild.name}**!`
       ).addFields(
         {
@@ -2976,7 +3111,7 @@ Type your event ideas, thoughts, and suggestions below, or click the **\u{1F4A1}
     }
   }
   if (commandName === "makerole") {
-    const canManageRoles = memberPermissions?.has(import_discord3.PermissionsBitField.Flags.ManageRoles) || memberPermissions?.has(import_discord3.PermissionsBitField.Flags.Administrator);
+    const canManageRoles = memberPermissions?.has(import_discord4.PermissionsBitField.Flags.ManageRoles) || memberPermissions?.has(import_discord4.PermissionsBitField.Flags.Administrator);
     if (!canManageRoles) {
       return interaction.reply({
         content: "\u26D4 You need **Manage Roles** permissions to create roles.",
@@ -3020,7 +3155,7 @@ Type your event ideas, thoughts, and suggestions below, or click the **\u{1F4A1}
       });
       const hex1 = `#${primaryColor.toString(16).padStart(6, "0").toUpperCase()}`;
       const hex2 = secondaryColor !== null ? `#${secondaryColor.toString(16).padStart(6, "0").toUpperCase()}` : null;
-      const embed = new import_discord3.EmbedBuilder().setColor(role.color || primaryColor).setTitle(`\u2705 Role Created: @${role.name}`).setDescription(`Successfully created <@&${role.id}> in **${guild.name}**!`).addFields(
+      const embed = new import_discord4.EmbedBuilder().setColor(role.color || primaryColor).setTitle(`\u2705 Role Created: @${role.name}`).setDescription(`Successfully created <@&${role.id}> in **${guild.name}**!`).addFields(
         {
           name: "Style",
           value: roleStyle === "GRADIENT" ? "\u{1F308} Gradient (2 Colors)" : roleStyle === "HOLOGRAPHIC" ? "\u2728 Holographic" : "\u{1F3A8} Solid",
@@ -3051,7 +3186,7 @@ Type your event ideas, thoughts, and suggestions below, or click the **\u{1F4A1}
     }
   }
   if (commandName === "massrole") {
-    const canManageRoles = memberPermissions?.has(import_discord3.PermissionsBitField.Flags.ManageRoles) || memberPermissions?.has(import_discord3.PermissionsBitField.Flags.Administrator);
+    const canManageRoles = memberPermissions?.has(import_discord4.PermissionsBitField.Flags.ManageRoles) || memberPermissions?.has(import_discord4.PermissionsBitField.Flags.Administrator);
     if (!canManageRoles) {
       return interaction.reply({
         content: "\u26D4 You need **Manage Roles** permissions to create roles.",
@@ -3064,9 +3199,9 @@ Type your event ideas, thoughts, and suggestions below, or click the **\u{1F4A1}
     const hoist = interaction.options.getBoolean("hoist") ?? false;
     const mentionable = interaction.options.getBoolean("mentionable") ?? false;
     if (!rolesText && !fileAttachment) {
-      const modal = new import_discord3.ModalBuilder().setCustomId(`massrole_modal_${styleChoice}_${hoist ? "1" : "0"}_${mentionable ? "1" : "0"}`).setTitle("\u{1F3A8} Mass Create Roles").addComponents(
-        new import_discord3.ActionRowBuilder().addComponents(
-          new import_discord3.TextInputBuilder().setCustomId("roles_list").setLabel("Roles (Name, #Color1, #Color2 per line)").setStyle(import_discord3.TextInputStyle.Paragraph).setPlaceholder(
+      const modal = new import_discord4.ModalBuilder().setCustomId(`massrole_modal_${styleChoice}_${hoist ? "1" : "0"}_${mentionable ? "1" : "0"}`).setTitle("\u{1F3A8} Mass Create Roles").addComponents(
+        new import_discord4.ActionRowBuilder().addComponents(
+          new import_discord4.TextInputBuilder().setCustomId("roles_list").setLabel("Roles (Name, #Color1, #Color2 per line)").setStyle(import_discord4.TextInputStyle.Paragraph).setPlaceholder(
             "Cotton Candy, #FF9A9E, #FECFEF\nLavender Mist, #C3B1E1, #E0C3FC\nMint Sorbet, #A8E6CF, #DCEDC1"
           ).setRequired(true).setMaxLength(4e3)
         )
@@ -3129,7 +3264,7 @@ Use \`/roledeck\` or the Web Dashboard (${appUrl}/dashboard/${guildId}/reaction-
         return `\u2022 <#${chId}> ([Jump](https://discord.com/channels/${guildId}/${chId}/${msgId})) \u2014 **${type}** (${mode})
   ${rolePreview}${extra}`;
       });
-      const embed = new import_discord3.EmbedBuilder().setColor(5793266).setTitle(`\u{1F3AD} Active Role Decks in ${guild.name} (${grouped.size})`).setDescription(lines.join("\n\n").slice(0, 4e3)).setFooter({ text: `Total mappings: ${mappings.length} \u2022 Manage in Dashboard` }).setTimestamp();
+      const embed = new import_discord4.EmbedBuilder().setColor(5793266).setTitle(`\u{1F3AD} Active Role Decks in ${guild.name} (${grouped.size})`).setDescription(lines.join("\n\n").slice(0, 4e3)).setFooter({ text: `Total mappings: ${mappings.length} \u2022 Manage in Dashboard` }).setTimestamp();
       return interaction.editReply({ embeds: [embed] });
     } catch (err) {
       return interaction.editReply({ content: `\u274C Failed to load roles: ${err.message}` });
@@ -3236,15 +3371,15 @@ Use \`/roledeck\` or the Web Dashboard (${appUrl}/dashboard/${guildId}/reaction-
         reportLines.push(`\u274C **Bot Member:** Could not fetch Paradox member in this server.`);
       } else {
         const requiredPerms = [
-          [import_discord3.PermissionsBitField.Flags.ViewChannel, "View Channels"],
-          [import_discord3.PermissionsBitField.Flags.SendMessages, "Send Messages"],
-          [import_discord3.PermissionsBitField.Flags.EmbedLinks, "Embed Links"],
-          [import_discord3.PermissionsBitField.Flags.AttachFiles, "Attach Files"],
-          [import_discord3.PermissionsBitField.Flags.AddReactions, "Add Reactions"],
-          [import_discord3.PermissionsBitField.Flags.ManageRoles, "Manage Roles"],
-          [import_discord3.PermissionsBitField.Flags.ManageMessages, "Manage Messages"],
-          [import_discord3.PermissionsBitField.Flags.MentionEveryone, "Mention @everyone/@here"],
-          [import_discord3.PermissionsBitField.Flags.CreatePublicThreads, "Create Public Threads"]
+          [import_discord4.PermissionsBitField.Flags.ViewChannel, "View Channels"],
+          [import_discord4.PermissionsBitField.Flags.SendMessages, "Send Messages"],
+          [import_discord4.PermissionsBitField.Flags.EmbedLinks, "Embed Links"],
+          [import_discord4.PermissionsBitField.Flags.AttachFiles, "Attach Files"],
+          [import_discord4.PermissionsBitField.Flags.AddReactions, "Add Reactions"],
+          [import_discord4.PermissionsBitField.Flags.ManageRoles, "Manage Roles"],
+          [import_discord4.PermissionsBitField.Flags.ManageMessages, "Manage Messages"],
+          [import_discord4.PermissionsBitField.Flags.MentionEveryone, "Mention @everyone/@here"],
+          [import_discord4.PermissionsBitField.Flags.CreatePublicThreads, "Create Public Threads"]
         ];
         const missingPerms = requiredPerms.filter(([flag]) => !botMember.permissions.has(flag)).map(([, label]) => label);
         if (missingPerms.length === 0) {
@@ -3269,7 +3404,7 @@ Use \`/roledeck\` or the Web Dashboard (${appUrl}/dashboard/${guildId}/reaction-
     );
     const embedColor = hasErrors ? 15548997 : hasWarnings ? 16705372 : 5763719;
     const statusTitle = hasErrors ? "\u{1F6E0}\uFE0F Paradox AutoFix Diagnosis (Errors Found)" : hasWarnings ? "\u{1F6E0}\uFE0F Paradox AutoFix Diagnosis (Synced with Warnings)" : "\u{1F6E0}\uFE0F Paradox AutoFix Diagnosis \u2014 All Systems Healthy!";
-    const embed = new import_discord3.EmbedBuilder().setColor(embedColor).setTitle(statusTitle).setDescription(reportLines.join("\n\n").slice(0, 4e3)).addFields({
+    const embed = new import_discord4.EmbedBuilder().setColor(embedColor).setTitle(statusTitle).setDescription(reportLines.join("\n\n").slice(0, 4e3)).addFields({
       name: "\u{1F4CB} Active Commands Verified",
       value: definedNames.map((n) => `\`/${n}\``).join(" \u2022 ").slice(0, 1024)
     }).setFooter({ text: `Paradox Total Diagnosis \u2022 ${guild.name}` }).setTimestamp();
@@ -3282,7 +3417,7 @@ async function handleTextCommand(message, prefix) {
   const command = args[0]?.toLowerCase();
   const guild = message.guild;
   const member = message.member;
-  const isManager = member?.permissions.has(import_discord3.PermissionsBitField.Flags.ManageGuild) || member?.permissions.has(import_discord3.PermissionsBitField.Flags.Administrator);
+  const isManager = member?.permissions.has(import_discord4.PermissionsBitField.Flags.ManageGuild) || member?.permissions.has(import_discord4.PermissionsBitField.Flags.Administrator);
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
   if (command === "ping") {
     const ping = message.client.ws.ping;
@@ -3368,7 +3503,7 @@ async function handleTextCommand(message, prefix) {
         serverName: guild?.name
       });
       const replyAuthor = (authorTag || authorName || "Anonymous").replace(/^@+/, "");
-      const fileAttachment = new import_discord3.AttachmentBuilder(cardBuffer, { name: "quote.png" });
+      const fileAttachment = new import_discord4.AttachmentBuilder(cardBuffer, { name: "quote.png" });
       return message.reply({
         content: `\u{1F4DC} **Quote by @${replyAuthor}**`,
         files: [fileAttachment]
@@ -3379,7 +3514,7 @@ async function handleTextCommand(message, prefix) {
     }
   }
   if (command === "help") {
-    const embed = new import_discord3.EmbedBuilder().setColor(5793266).setTitle("\u{1F916} Paradox Specialist Bot \u2014 Command Guide").setDescription(
+    const embed = new import_discord4.EmbedBuilder().setColor(5793266).setTitle("\u{1F916} Paradox Specialist Bot \u2014 Command Guide").setDescription(
       `Current Server Prefix: \`${prefix}\`
 
 Paradox is optimized for **Visual Roles** and **Social Video Fixes**.`
@@ -3440,7 +3575,7 @@ Paradox is optimized for **Visual Roles** and **Social Video Fixes**.`
         );
       }
       const botMember = await guild.members.fetchMe().catch(() => null);
-      if (!botMember || !botMember.permissions.has(import_discord3.PermissionsBitField.Flags.ManageRoles)) {
+      if (!botMember || !botMember.permissions.has(import_discord4.PermissionsBitField.Flags.ManageRoles)) {
         return message.reply("\u274C The bot is missing **Manage Roles** permission.");
       }
       if (roleMention.position >= botMember.roles.highest.position) {
@@ -3473,7 +3608,7 @@ Paradox is optimized for **Visual Roles** and **Social Video Fixes**.`
 *Selecting this role will revoke any previously equipped role in this panel.*`);
       }
       const botMember = await guild.members.fetchMe().catch(() => null);
-      if (!botMember || !botMember.permissions.has(import_discord3.PermissionsBitField.Flags.ManageRoles)) {
+      if (!botMember || !botMember.permissions.has(import_discord4.PermissionsBitField.Flags.ManageRoles)) {
         return message.reply("\u274C The bot is missing **Manage Roles** permission.");
       }
       if (roleMention.position >= botMember.roles.highest.position) {
@@ -3504,7 +3639,7 @@ Paradox is optimized for **Visual Roles** and **Social Video Fixes**.`
 *Members can claim this role only once; cannot be removed.*`);
       }
       const botMember = await guild.members.fetchMe().catch(() => null);
-      if (!botMember || !botMember.permissions.has(import_discord3.PermissionsBitField.Flags.ManageRoles)) {
+      if (!botMember || !botMember.permissions.has(import_discord4.PermissionsBitField.Flags.ManageRoles)) {
         return message.reply("\u274C The bot is missing **Manage Roles** permission.");
       }
       if (roleMention.position >= botMember.roles.highest.position) {
@@ -3535,7 +3670,7 @@ Paradox is optimized for **Visual Roles** and **Social Video Fixes**.`
 *Members can toggle multiple roles freely.*`);
       }
       const botMember = await guild.members.fetchMe().catch(() => null);
-      if (!botMember || !botMember.permissions.has(import_discord3.PermissionsBitField.Flags.ManageRoles)) {
+      if (!botMember || !botMember.permissions.has(import_discord4.PermissionsBitField.Flags.ManageRoles)) {
         return message.reply("\u274C The bot is missing **Manage Roles** permission.");
       }
       if (roleMention.position >= botMember.roles.highest.position) {
@@ -3568,7 +3703,7 @@ Paradox is optimized for **Visual Roles** and **Social Video Fixes**.`
 *Requires members to have @requiredRole before they can claim @targetRole.*`);
       }
       const botMember = await guild.members.fetchMe().catch(() => null);
-      if (!botMember || !botMember.permissions.has(import_discord3.PermissionsBitField.Flags.ManageRoles)) {
+      if (!botMember || !botMember.permissions.has(import_discord4.PermissionsBitField.Flags.ManageRoles)) {
         return message.reply("\u274C The bot is missing **Manage Roles** permission.");
       }
       if (targetRole.position >= botMember.roles.highest.position) {
@@ -3757,7 +3892,7 @@ Supported: Twitter/X, TikTok, Instagram Reels, Reddit, Bluesky, Threads`
       if (targetMsg.author.id !== message.client.user?.id) {
         return message.reply(`\u274C Paradox can only edit embed messages originally sent by Paradox itself.`);
       }
-      const embed2 = new import_discord3.EmbedBuilder().setColor(5793266).setTitle(title2).setDescription(desc2).setTimestamp();
+      const embed2 = new import_discord4.EmbedBuilder().setColor(5793266).setTitle(title2).setDescription(desc2).setTimestamp();
       await targetMsg.edit({ embeds: [embed2] });
       return message.reply(`\u2705 Successfully updated embed for message \`${msgId}\`!`);
     }
@@ -3768,7 +3903,7 @@ Supported: Twitter/X, TikTok, Instagram Reels, Reddit, Bluesky, Threads`
       return message.reply(`Usage: \`${prefix}embed <title> | <description>\`
 Or to edit: \`${prefix}embed edit <message_id> <title> | <description>\``);
     }
-    const embed = new import_discord3.EmbedBuilder().setColor(5793266).setTitle(title).setDescription(desc).setTimestamp();
+    const embed = new import_discord4.EmbedBuilder().setColor(5793266).setTitle(title).setDescription(desc).setTimestamp();
     return message.channel.send({ embeds: [embed] });
   }
   if (command === "announce" || command === "announcement") {
@@ -3802,8 +3937,8 @@ Or to edit: \`${prefix}embed edit <message_id> <title> | <description>\``);
     let components = void 0;
     if (isTypable) {
       components = [
-        new import_discord3.ActionRowBuilder().addComponents(
-          new import_discord3.ButtonBuilder().setCustomId(`announcement_idea_${announcementId}`).setLabel("\u{1F4A1} Type Your Idea / Feedback").setStyle(import_discord3.ButtonStyle.Primary).setEmoji("\u{1F4A1}")
+        new import_discord4.ActionRowBuilder().addComponents(
+          new import_discord4.ButtonBuilder().setCustomId(`announcement_idea_${announcementId}`).setLabel("\u{1F4A1} Type Your Idea / Feedback").setStyle(import_discord4.ButtonStyle.Primary).setEmoji("\u{1F4A1}")
         )
       ];
     }
@@ -3811,13 +3946,13 @@ Or to edit: \`${prefix}embed edit <message_id> <title> | <description>\``);
     let attachedImageUrl = null;
     if (message.attachments.size > 0) {
       const att = message.attachments.first();
-      files.push(new import_discord3.AttachmentBuilder(att.url, { name: att.name || "announcement.png" }));
+      files.push(new import_discord4.AttachmentBuilder(att.url, { name: att.name || "announcement.png" }));
       attachedImageUrl = att.url;
     } else {
       const urlMatch = announcementContent.match(/(https?:\/\/\S+\.(?:png|jpe?g|gif|webp)(?:\?\S*)?)$/i);
       if (urlMatch) {
         attachedImageUrl = urlMatch[1];
-        files.push(new import_discord3.AttachmentBuilder(attachedImageUrl, { name: "announcement.gif" }));
+        files.push(new import_discord4.AttachmentBuilder(attachedImageUrl, { name: "announcement.gif" }));
         announcementContent = announcementContent.replace(urlMatch[0], "").trim();
       }
     }
@@ -3879,7 +4014,7 @@ Type your event ideas, thoughts, and suggestions below, or click the **\u{1F4A1}
     }
   }
   if (command === "massrole") {
-    const canManageRoles = member?.permissions.has(import_discord3.PermissionsBitField.Flags.ManageRoles) || member?.permissions.has(import_discord3.PermissionsBitField.Flags.Administrator);
+    const canManageRoles = member?.permissions.has(import_discord4.PermissionsBitField.Flags.ManageRoles) || member?.permissions.has(import_discord4.PermissionsBitField.Flags.Administrator);
     if (!canManageRoles || !guild) {
       return message.reply("\u26D4 You need **Manage Roles** permissions to create roles.");
     }
@@ -3919,7 +4054,7 @@ function buildMassRoleSummaryEmbed(guildName, result, totalRequested) {
     createdListStr = `${createdMentions.slice(0, 25).join(" \u2022 ")}
 *...and ${createdMentions.length - 25} more!*`;
   }
-  const embed = new import_discord3.EmbedBuilder().setColor(result.created[0]?.color || 5763719).setTitle(`\u{1F3A8} Mass Role Creation Complete (${result.created.length}/${Math.min(totalRequested, 50)})`).setDescription(
+  const embed = new import_discord4.EmbedBuilder().setColor(result.created[0]?.color || 5763719).setTitle(`\u{1F3A8} Mass Role Creation Complete (${result.created.length}/${Math.min(totalRequested, 50)})`).setDescription(
     result.created.length > 0 ? `Created **${result.created.length}** role(s) in **${guildName}**!` : `No roles were created in **${guildName}**.`
   );
   if (createdListStr) {
@@ -3947,150 +4082,14 @@ function buildMassRoleSummaryEmbed(guildName, result, totalRequested) {
   return embed;
 }
 
-// src/bot/services/memberGreeting.ts
-var import_discord5 = require("discord.js");
-var CACHE_FRESH_MS = 15e3;
-var CACHE_STALE_MS = 24 * 60 * 6e4;
-var greetingConfigCache = /* @__PURE__ */ new Map();
-var inflightFetches = /* @__PURE__ */ new Map();
-async function fetchGreetingConfigFromDb(guildId) {
-  const existing = inflightFetches.get(guildId);
-  if (existing) return existing;
-  const promise = prisma.guildConfig.findUnique({
-    where: { id: guildId },
-    select: {
-      welcomeEnabled: true,
-      welcomeChannelId: true,
-      welcomeMessage: true,
-      welcomeEmbed: true,
-      welcomeRoleId: true,
-      welcomeDmEnabled: true,
-      welcomeDmMessage: true,
-      goodbyeEnabled: true,
-      goodbyeChannelId: true,
-      goodbyeMessage: true,
-      goodbyeEmbed: true
-    }
-  }).then((config) => {
-    greetingConfigCache.set(guildId, { config, fetchedAt: Date.now() });
-    return config;
-  }).catch(() => null).finally(() => {
-    inflightFetches.delete(guildId);
-  });
-  inflightFetches.set(guildId, promise);
-  return promise;
-}
-async function getGreetingConfigFast(guildId) {
-  const entry = greetingConfigCache.get(guildId);
-  const age = entry ? Date.now() - entry.fetchedAt : Infinity;
-  if (entry && age < CACHE_FRESH_MS) {
-    return entry.config;
-  }
-  if (entry && age < CACHE_STALE_MS) {
-    void fetchGreetingConfigFromDb(guildId);
-    return entry.config;
-  }
-  return fetchGreetingConfigFromDb(guildId);
-}
-function createTagReplacer(guild, userInfo) {
-  const serverName = guild.name;
-  const memberCount = String(guild.memberCount);
-  const serverIcon = guild.iconURL({ extension: "png", size: 256 }) || "https://cdn.discordapp.com/embed/avatars/0.png";
-  let channelNameMap = null;
-  const getChannelMap = () => {
-    if (channelNameMap) return channelNameMap;
-    channelNameMap = /* @__PURE__ */ new Map();
-    for (const [, ch] of guild.channels.cache) {
-      if (ch) {
-        channelNameMap.set(ch.name.toLowerCase(), ch.id);
-      }
-    }
-    return channelNameMap;
-  };
-  return (text) => {
-    if (!text) return "";
-    let s = text.replace(/{user\.mention}/g, userInfo.mentionOrHandle).replace(/{user\.displayName}/gi, userInfo.displayName).replace(/{user\.display_name}/gi, userInfo.displayName).replace(/{user\.name}/g, userInfo.displayName).replace(/{user\.username}/g, userInfo.username).replace(/{user\.tag}/g, `@${userInfo.username}`).replace(/{user\.handle}/g, `@${userInfo.username}`).replace(/{user\.avatar}/g, userInfo.avatarUrl).replace(/{user\.pfp}/g, userInfo.avatarUrl).replace(/{user\.id}/g, userInfo.id).replace(/{server\.name}/g, serverName).replace(/{server\.member_count}/g, memberCount).replace(/{server\.icon}/g, serverIcon);
-    if (s.includes("{#")) {
-      const chMap = getChannelMap();
-      s = s.replace(/\{#\s*([^}]+?)\s*\}/g, (full, rawName) => {
-        if (/^\d{17,21}$/.test(rawName)) return `<#${rawName}>`;
-        const exact = chMap.get(rawName.toLowerCase());
-        if (exact) return `<#${exact}>`;
-        const lower = rawName.toLowerCase();
-        const kw = lower.startsWith("rule") ? "rule" : lower.startsWith("role") ? "role" : lower.startsWith("announc") ? "announc" : lower.startsWith("general") || lower.startsWith("chat") ? "chat" : null;
-        if (kw) {
-          for (const [name, id] of chMap) {
-            if (name.includes(kw) || kw === "chat" && name.includes("general")) {
-              return `<#${id}>`;
-            }
-          }
-        }
-        return full;
-      });
-    }
-    return s;
-  };
-}
-function buildGreetingEmbed(rawJson, replaceTags, userDisplayName, userPfp, defaultColor) {
-  try {
-    const raw = JSON.parse(rawJson);
-    const embed = new import_discord5.EmbedBuilder();
-    if (raw.title) {
-      const titleHeader = replaceTags(raw.title).replace(/<@!?\d+>/g, `@${userDisplayName}`);
-      embed.setTitle(titleHeader);
-    }
-    if (raw.description) embed.setDescription(replaceTags(raw.description));
-    if (raw.color) {
-      embed.setColor(parseInt(raw.color.replace("#", ""), 16) || defaultColor);
-    } else {
-      embed.setColor(defaultColor);
-    }
-    if (raw.authorName) {
-      const authorHeader = replaceTags(raw.authorName).replace(/<@!?\d+>/g, `@${userDisplayName}`);
-      embed.setAuthor({
-        name: authorHeader,
-        iconURL: raw.authorIconUrl ? replaceTags(raw.authorIconUrl) : userPfp
-      });
-    }
-    if (raw.thumbnailUrl) {
-      const thumb = replaceTags(raw.thumbnailUrl);
-      if (thumb.includes("http")) embed.setThumbnail(thumb);
-    }
-    if (raw.imageUrl) {
-      const img = replaceTags(raw.imageUrl);
-      if (img.includes("http")) embed.setImage(img);
-    }
-    if (raw.footerText) {
-      embed.setFooter({
-        text: replaceTags(raw.footerText),
-        iconURL: raw.footerIconUrl ? replaceTags(raw.footerIconUrl) : void 0
-      });
-    }
-    if (raw.fields && Array.isArray(raw.fields) && raw.fields.length > 0) {
-      const validFields = raw.fields.map((f) => ({
-        name: (replaceTags(f.name) || f.name || "Field").slice(0, 256),
-        value: (replaceTags(f.value) || f.value || "\u2014").slice(0, 1024),
-        inline: Boolean(f.inline)
-      })).filter((f) => f.name.trim().length > 0 && f.value.trim().length > 0);
-      if (validFields.length > 0) {
-        embed.addFields(validFields);
-      }
-    }
-    if (raw.timestamp) {
-      embed.setTimestamp();
-    }
-    return embed;
-  } catch (err) {
-    console.error("[Bot:Greeting] Error parsing embed JSON:", err);
-    return void 0;
-  }
-}
-
 // src/bot/events/ready.ts
 async function onReady(client) {
   if (!client.user) return;
   console.log(`[Bot] Successfully connected to Discord Gateway as ${client.user.tag} (ID: ${client.user.id})`);
   client.user.setActivity("Managing servers & video embeds", { type: import_discord6.ActivityType.Custom });
+  for (const [gId] of client.guilds.cache) {
+    void getGreetingConfigFast(gId);
+  }
   try {
     if (client.application) {
       await client.application.commands.set([]);
@@ -4274,21 +4273,22 @@ function extractAndTransformVideoUrls(content, enabledProviders = ["twitter", "t
 async function onMessageCreate(message) {
   if (message.author.bot || message.webhookId) return;
   if (!message.guild || !("send" in message.channel)) return;
+  const content = message.content;
+  if (!content) return;
   const guildId = message.guild.id;
   const channelId = message.channel.id;
+  const hasHttp = content.includes("http");
+  const startsWithCommonPrefix = content.startsWith("$") || content.startsWith("!") || content.startsWith(".");
   try {
-    const config = await prisma.guildConfig.findUnique({
-      where: { id: guildId }
-    }).catch(() => null);
+    const config = await getGreetingConfigFast(guildId);
     const prefix = config?.prefix || "$";
-    const isCustomPrefix = message.content.startsWith(prefix);
-    const isFallbackPrefix = message.content.startsWith("$") || message.content.startsWith("!") || message.content.startsWith(".");
-    const usedPrefix = isCustomPrefix ? prefix : isFallbackPrefix ? message.content[0] : null;
+    const isCustomPrefix = content.startsWith(prefix);
+    const usedPrefix = isCustomPrefix ? prefix : startsWithCommonPrefix ? content[0] : null;
     if (usedPrefix) {
       await handleTextCommand(message, usedPrefix);
       return;
     }
-    if (!config || !config.videoFixerEnabled) return;
+    if (!hasHttp || !config || !config.videoFixerEnabled) return;
     let ignoredChannels = [];
     try {
       ignoredChannels = JSON.parse(config.videoFixerIgnoredChannels || "[]");

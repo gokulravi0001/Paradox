@@ -10,6 +10,11 @@ export async function onReady(client: Client) {
 
   client.user.setActivity("Managing servers & video embeds", { type: ActivityType.Custom });
 
+  // 0. Pre-warm welcome/goodbye/prefix cache for all cached guilds immediately (0ms!)
+  for (const [gId] of client.guilds.cache) {
+    void getGreetingConfigFast(gId);
+  }
+
   // 1. Deduplicate Global Commands & Register Per-Guild Commands for Instant Availability
   try {
     if (client.application) {

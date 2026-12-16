@@ -30,6 +30,7 @@ import {
 } from "../services/imageGenerator";
 import { ensureAdminIdeasChannel } from "../services/channelManager";
 import { ensureDatabaseSchema } from "../services/ensureDb";
+import { getGreetingConfigFast } from "../services/memberGreeting";
 import {
   updateBotGuildProfile,
   createGuildRoleWithStyle,
@@ -623,7 +624,7 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
 
   // /help
   if (commandName === "help") {
-    const config = guildId ? await prisma.guildConfig.findUnique({ where: { id: guildId } }).catch(() => null) : null;
+    const config = guildId ? await getGreetingConfigFast(guildId) : null;
     const prefix = config?.prefix || "$";
 
     const embed = new EmbedBuilder()
@@ -686,15 +687,16 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
   // /reactionrole
   if (commandName === "reactionrole") {
     if (!guild || !guildId) return interaction.reply({ content: "Must be used in a server.", ephemeral: true });
+    await interaction.deferReply({ ephemeral: true });
 
     const subcommand = interaction.options.getSubcommand();
 
     if (subcommand === "list") {
       const mappings = await prisma.reactionRole.findMany({ where: { guildId } }).catch(() => []);
       if (mappings.length === 0) {
-        return interaction.reply({
+        return interaction.editReply({
           content: "No reaction roles configured yet. Use `/reactionrole add` or `/roledeck`!",
-          ephemeral: true,
+          
         });
       }
 
@@ -711,13 +713,13 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
         .setDescription(listText)
         .setTimestamp();
 
-      return interaction.reply({ embeds: [embed], ephemeral: true });
+      return interaction.editReply({ embeds: [embed] });
     }
 
     if (!isManager) {
-      return interaction.reply({
+      return interaction.editReply({
         content: "⛔ You need the **Manage Server** permission to configure reaction roles.",
-        ephemeral: true,
+        
       });
     }
 
@@ -731,7 +733,7 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
           purged++;
         }
       }
-      return interaction.reply({ content: `🧹 Cleaned up **${purged}** orphaned role mapping(s).`, ephemeral: true });
+      return interaction.editReply({ content: `🧹 Cleaned up **${purged}** orphaned role mapping(s).` });
     }
 
     if (subcommand === "add") {
@@ -747,22 +749,22 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
         (interaction.options.getChannel("channel") as TextChannel) ||
         (interaction.channel as TextChannel);
 
-      if (!targetChannel) return interaction.reply({ content: "Invalid channel.", ephemeral: true });
+      if (!targetChannel) return interaction.editReply({ content: "Invalid channel." });
 
-      const botMember = await guild.members.fetchMe().catch(() => null);
+      const botMember = guild.members.me || (await guild.members.fetchMe().catch(() => null));
       if (!botMember || !botMember.permissions.has(PermissionsBitField.Flags.ManageRoles)) {
-        return interaction.reply({ content: "❌ Bot lacks **Manage Roles** permission.", ephemeral: true });
+        return interaction.editReply({ content: "❌ Bot lacks **Manage Roles** permission." });
       }
 
       if (role.position >= botMember.roles.highest.position) {
-        return interaction.reply({
+        return interaction.editReply({
           content: `❌ Role Hierarchy Error: **${role.name}** is higher than or equal to the bot's role. Drag the bot's role above **${role.name}** in Server Settings.`,
-          ephemeral: true,
+          
         });
       }
 
       if (role.managed) {
-        return interaction.reply({ content: "❌ Cannot assign managed / integration roles.", ephemeral: true });
+        return interaction.editReply({ content: "❌ Cannot assign managed / integration roles." });
       }
 
       // Add reaction to message
@@ -799,7 +801,7 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
         )
         .setTimestamp();
 
-      return interaction.reply({ embeds: [embed] });
+      return interaction.editReply({ embeds: [embed] });
     }
 
     if (subcommand === "remove") {
@@ -810,9 +812,9 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
         where: { guildId, messageId, emoji },
       });
 
-      return interaction.reply({
+      return interaction.editReply({
         content: `✅ Removed ${deleted.count} mapping(s) for ${emoji} on message \`${messageId}\`.`,
-        ephemeral: true,
+        
       });
     }
 
@@ -826,13 +828,13 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
       });
 
       if (updated.count === 0) {
-        return interaction.reply({
+        return interaction.editReply({
           content: `⚠️ No reaction roles found on message \`${messageId}\`.`,
-          ephemeral: true,
+          
         });
       }
 
-      return interaction.reply({
+      return interaction.editReply({
         content: `✅ Successfully updated **${updated.count}** role mapping(s) on message \`${messageId}\` to mode **\`${newMode}\`**!`,
       });
     }
@@ -848,13 +850,13 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
       });
 
       if (updated.count === 0) {
-        return interaction.reply({
+        return interaction.editReply({
           content: `⚠️ No mapping found for role **${targetRole.name}** on message \`${messageId}\`.`,
-          ephemeral: true,
+          
         });
       }
 
-      return interaction.reply({
+      return interaction.editReply({
         content: `🔒 **Restriction Enabled:** Members now require <@&${reqRole.id}> to claim **${targetRole.name}** on message \`${messageId}\`.`,
       });
     }
@@ -868,7 +870,7 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
         data: { requiredRoleId: null },
       });
 
-      return interaction.reply({
+      return interaction.editReply({
         content: `🔓 **Restriction Removed:** Anyone can now claim **${targetRole.name}** on message \`${messageId}\`.`,
       });
     }
@@ -882,9 +884,9 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
       });
 
       if (mappings.length === 0) {
-        return interaction.reply({
+        return interaction.editReply({
           content: `⚠️ No role deck found matching Message ID \`${messageId}\`.`,
-          ephemeral: true,
+          
         });
       }
 
@@ -905,7 +907,7 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
         where: { guildId, messageId },
       });
 
-      return interaction.reply({
+      return interaction.editReply({
         content: `🗑️ **Role Deck Deleted:** Removed all **${count}** role mapping(s) from message \`${messageId}\`${deleteMessage ? " and deleted the Discord message" : ""}!`,
       });
     }
@@ -937,7 +939,7 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
         where: { guildId },
       });
 
-      return interaction.reply({
+      return interaction.editReply({
         content: `🧹 **Purge Complete:** Successfully deleted all **${deleted.count}** reaction role mappings and decks in this server${deleteMessages ? " and deleted their Discord messages" : ""}!`,
       });
     }
@@ -947,6 +949,7 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
   if (commandName === "roledeck") {
     if (!guild || !guildId) return interaction.reply({ content: "Must be used in a server.", ephemeral: true });
     if (!isManager) return interaction.reply({ content: "⛔ You need the **Manage Server** permission.", ephemeral: true });
+    await interaction.deferReply({ ephemeral: true });
 
     const title = interaction.options.getString("title", true);
     const desc = interaction.options.getString("description") || "Click the buttons below to claim or remove roles:";
@@ -957,7 +960,7 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
       (interaction.options.getChannel("channel") as TextChannel) ||
       (interaction.channel as TextChannel);
 
-    if (!targetChannel) return interaction.reply({ content: "Invalid channel.", ephemeral: true });
+    if (!targetChannel) return interaction.editReply({ content: "Invalid channel." });
 
     const deckRoles: { role: Role; emoji: string }[] = [];
     const r1 = interaction.options.getRole("role1", true) as Role;
@@ -974,14 +977,14 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
 
     const botMember = await guild.members.fetchMe().catch(() => null);
     if (!botMember || !botMember.permissions.has(PermissionsBitField.Flags.ManageRoles)) {
-      return interaction.reply({ content: "❌ Bot lacks **Manage Roles** permission.", ephemeral: true });
+      return interaction.editReply({ content: "❌ Bot lacks **Manage Roles** permission." });
     }
 
     for (const item of deckRoles) {
       if (item.role.position >= botMember.roles.highest.position) {
-        return interaction.reply({
+        return interaction.editReply({
           content: `❌ Role Hierarchy Error: **${item.role.name}** is higher than or equal to the bot's role.`,
-          ephemeral: true,
+          
         });
       }
     }
@@ -1030,15 +1033,16 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
       });
     }
 
-    return interaction.reply({
+    return interaction.editReply({
       content: `🎉 Visual Role Deck deployed to <#${targetChannel.id}> with mode \`${mode}\`!`,
-      ephemeral: true,
+      
     });
   }
 
   // /videofix
   if (commandName === "videofix") {
     if (!guild || !guildId) return interaction.reply({ content: "Must be used in a server.", ephemeral: true });
+    await interaction.deferReply({ ephemeral: true });
 
     const subcommand = interaction.options.getSubcommand();
     const config = await prisma.guildConfig.findUnique({ where: { id: guildId } }).catch(() => null);
@@ -1064,10 +1068,10 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
         })
         .setTimestamp();
 
-      return interaction.reply({ embeds: [embed] });
+      return interaction.editReply({ embeds: [embed] });
     }
 
-    if (!isManager) return interaction.reply({ content: "⛔ You need **Manage Server** permission.", ephemeral: true });
+    if (!isManager) return interaction.editReply({ content: "⛔ You need **Manage Server** permission." });
 
     if (subcommand === "toggle") {
       const current = config?.videoFixerEnabled ?? true;
@@ -1075,7 +1079,7 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
         where: { id: guildId },
         data: { videoFixerEnabled: !current },
       });
-      return interaction.reply({
+      return interaction.editReply({
         content: `🎥 Video Fixer is now **${updated.videoFixerEnabled ? "Enabled ✅" : "Disabled ❌"}**!`,
       });
     }
@@ -1086,7 +1090,7 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
         where: { id: guildId },
         data: { videoFixerDeleteButton: enabled },
       });
-      return interaction.reply({
+      return interaction.editReply({
         content: `🗑️ Author Dismiss Button is now **${enabled ? "Enabled" : "Disabled"}**.`,
       });
     }
@@ -1104,14 +1108,14 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
           where: { id: guildId },
           data: { videoFixerIgnoredChannels: JSON.stringify(ignored) },
         });
-        return interaction.reply({ content: `✅ <#${targetChannel.id}> is now **unignored**.` });
+        return interaction.editReply({ content: `✅ <#${targetChannel.id}> is now **unignored**.` });
       } else {
         ignored.push(targetChannel.id);
         await prisma.guildConfig.update({
           where: { id: guildId },
           data: { videoFixerIgnoredChannels: JSON.stringify(ignored) },
         });
-        return interaction.reply({ content: `🔇 <#${targetChannel.id}> is now **ignored**.` });
+        return interaction.editReply({ content: `🔇 <#${targetChannel.id}> is now **ignored**.` });
       }
     }
   }
@@ -1120,6 +1124,7 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
   if (commandName === "embed") {
     if (!guild || !guildId) return interaction.reply({ content: "Must be used in a server.", ephemeral: true });
     if (!isManager) return interaction.reply({ content: "⛔ You need the **Manage Server** permission.", ephemeral: true });
+    await interaction.deferReply({ ephemeral: true });
 
     const targetChannel = interaction.options.getChannel("channel", true) as TextChannel;
     const title = interaction.options.getString("title", true);
@@ -1143,21 +1148,21 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
     if (messageId && messageId.trim()) {
       const targetMsg = await targetChannel.messages.fetch(messageId.trim()).catch(() => null);
       if (!targetMsg) {
-        return interaction.reply({
+        return interaction.editReply({
           content: `❌ Could not find message \`${messageId.trim()}\` in <#${targetChannel.id}>. Make sure the message exists in this channel.`,
-          ephemeral: true,
+          
         });
       }
       if (targetMsg.author.id !== client.user?.id) {
-        return interaction.reply({
+        return interaction.editReply({
           content: `❌ Paradox can only edit embed messages sent by Paradox itself.`,
-          ephemeral: true,
+          
         });
       }
       await targetMsg.edit({ embeds: [embed] });
-      return interaction.reply({
+      return interaction.editReply({
         content: `✅ Successfully edited embed for message \`${messageId.trim()}\` in <#${targetChannel.id}>!`,
-        ephemeral: true,
+        
       });
     }
 
@@ -1166,9 +1171,9 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
       embeds: [embed],
       allowedMentions: { parse: ["everyone", "roles", "users"] },
     });
-    return interaction.reply({
+    return interaction.editReply({
       content: `✅ Embed published to <#${targetChannel.id}>! (Message ID: \`${sent.id}\`)`,
-      ephemeral: true,
+      
     });
   }
 

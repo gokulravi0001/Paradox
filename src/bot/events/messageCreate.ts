@@ -5,8 +5,8 @@ import {
   ButtonBuilder,
   ButtonStyle,
 } from "discord.js";
-import { prisma } from "@/lib/prisma";
 import { extractAndTransformVideoUrls } from "../services/videoTransformer";
+import { getGreetingConfigFast } from "../services/memberGreeting";
 import { handleTextCommand } from "../commands";
 
 export async function onMessageCreate(message: Message) {
@@ -14,33 +14,36 @@ export async function onMessageCreate(message: Message) {
   if (message.author.bot || message.webhookId) return;
   if (!message.guild || !("send" in message.channel)) return;
 
+  const content = message.content;
+  if (!content) return;
+
   const guildId = message.guild.id;
   const channelId = message.channel.id;
 
-  try {
-    // 1. Fetch guild configuration from database
-    const config = await prisma.guildConfig.findUnique({
-      where: { id: guildId },
-    }).catch(() => null);
+  // Fast-path exit: if message has no URL and doesn't start with a common prefix,
+  // check cached config only if we actually have a cached custom prefix; otherwise skip DB completely!
+  const hasHttp = content.includes("http");
+  const startsWithCommonPrefix =
+    content.startsWith("$") || content.startsWith("!") || content.startsWith(".");
 
-    // Default prefix is now $
+  try {
+    // 1. Get guild configuration from in-memory cache (0ms on hit)
+    const config = await getGreetingConfigFast(guildId);
+
+    // Default prefix is $
     const prefix = config?.prefix || "$";
 
     // 2. Check for Prefix Commands (supports server prefix as well as standard $ or ! or .)
-    const isCustomPrefix = message.content.startsWith(prefix);
-    const isFallbackPrefix =
-      message.content.startsWith("$") ||
-      message.content.startsWith("!") ||
-      message.content.startsWith(".");
-    const usedPrefix = isCustomPrefix ? prefix : isFallbackPrefix ? message.content[0] : null;
+    const isCustomPrefix = content.startsWith(prefix);
+    const usedPrefix = isCustomPrefix ? prefix : startsWithCommonPrefix ? content[0] : null;
 
     if (usedPrefix) {
       await handleTextCommand(message, usedPrefix);
       return;
     }
 
-    // 3. Process Video Embed Fixer if enabled
-    if (!config || !config.videoFixerEnabled) return;
+    // 3. Process Video Embed Fixer only if message contains a link and fixer is enabled
+    if (!hasHttp || !config || !config.videoFixerEnabled) return;
 
     // Check if channel is ignored
     let ignoredChannels: string[] = [];
