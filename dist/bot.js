@@ -4136,6 +4136,9 @@ async function onReady(client) {
   } catch (err) {
     console.error("[Bot] Failed to sync guilds on ready:", err);
   }
+  setInterval(() => {
+    prisma.$queryRaw`SELECT 1`.catch(() => null);
+  }, 4 * 60 * 1e3);
 }
 
 // src/bot/events/messageCreate.ts
@@ -4473,8 +4476,17 @@ var import_discord8 = require("discord.js");
 var recentSubmissions = /* @__PURE__ */ new Map();
 async function onInteractionCreate(interaction) {
   if (interaction.isChatInputCommand() || interaction.isMessageContextMenuCommand()) {
-    await handleSlashCommand(interaction).catch((err) => {
+    await handleSlashCommand(interaction).catch(async (err) => {
       console.error("[Bot:SlashCommand] Error executing command:", err);
+      const errMsg = `\u274C Command error: ${err?.message || "An unexpected error occurred."}`;
+      try {
+        if (interaction.deferred) {
+          await interaction.editReply({ content: errMsg });
+        } else if (!interaction.replied) {
+          await interaction.reply({ content: errMsg, ephemeral: true });
+        }
+      } catch {
+      }
     });
     return;
   }
@@ -4955,13 +4967,29 @@ var botRuntimeStatus = {
   debugTail: []
 };
 function pushDebug(msg) {
+  if (msg.startsWith("Provided token:")) return;
   const safe = msg.replace(/Bot\s+[A-Za-z0-9._-]+/g, "Bot [REDACTED]");
   botRuntimeStatus.debugTail.push(`[${(/* @__PURE__ */ new Date()).toISOString()}] ${safe}`);
   if (botRuntimeStatus.debugTail.length > 12) {
     botRuntimeStatus.debugTail.shift();
   }
 }
+var processGuardsRegistered = false;
+function registerProcessGuards() {
+  if (processGuardsRegistered) return;
+  processGuardsRegistered = true;
+  process.on("unhandledRejection", (reason) => {
+    const msg = reason?.message || String(reason);
+    botRuntimeStatus.lastError = `UnhandledRejection: ${msg.slice(0, 200)}`;
+    console.error("[Bot:Process] Unhandled Rejection:", reason);
+  });
+  process.on("uncaughtException", (err) => {
+    botRuntimeStatus.lastError = `UncaughtException: ${err.message.slice(0, 200)}`;
+    console.error("[Bot:Process] Uncaught Exception:", err);
+  });
+}
 async function startBot() {
+  registerProcessGuards();
   const rawToken = process.env.DISCORD_BOT_TOKEN || "";
   const token = rawToken.trim().replace(/^["']|["']$/g, "");
   if (!token || token === "your_discord_bot_token_here" || token.startsWith("dummy_")) {
@@ -5020,19 +5048,27 @@ async function startBot() {
     }
   });
   client.on("error", (error) => {
+    botRuntimeStatus.lastError = `ClientError: ${error.message}`;
     console.error("[Bot] Discord client error encountered:", error.message);
   });
   client.on("warn", (warning) => {
     console.warn("[Bot] Discord client warning:", warning);
   });
   client.on("shardDisconnect", (event, shardId) => {
+    botRuntimeStatus.discordConnected = false;
     console.warn(`[Bot] Shard ${shardId} disconnected with code ${event.code}. Discord.js will attempt reconnection...`);
   });
   client.on("shardReconnecting", (shardId) => {
+    botRuntimeStatus.discordConnected = false;
     console.log(`[Bot] Shard ${shardId} reconnecting to Discord Gateway...`);
   });
   client.on("shardResume", (shardId, replayedEvents) => {
+    botRuntimeStatus.discordConnected = true;
+    botRuntimeStatus.lastError = null;
     console.log(`[Bot] Shard ${shardId} resumed connection. Replayed ${replayedEvents} events.`);
+  });
+  client.on("guildDelete", () => {
+    botRuntimeStatus.guildCount = client.guilds.cache.size;
   });
   try {
     await client.login(token);
@@ -5041,6 +5077,10 @@ async function startBot() {
     botRuntimeStatus.discordConnected = false;
     botRuntimeStatus.lastError = error?.message || "Failed to log in to Discord";
     console.error("[Bot] Failed to log in with provided DISCORD_BOT_TOKEN:", error);
+    setTimeout(() => {
+      console.log("[Bot] Retrying Discord login...");
+      void startBot();
+    }, 3e4);
     return null;
   }
 }

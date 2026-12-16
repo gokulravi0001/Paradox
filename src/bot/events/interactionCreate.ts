@@ -22,8 +22,16 @@ const recentSubmissions = new Map<string, number>();
 export async function onInteractionCreate(interaction: Interaction) {
   // 1. Handle Slash Commands & Context Menu Commands
   if (interaction.isChatInputCommand() || interaction.isMessageContextMenuCommand()) {
-    await handleSlashCommand(interaction as any).catch((err) => {
+    await handleSlashCommand(interaction as any).catch(async (err: any) => {
       console.error("[Bot:SlashCommand] Error executing command:", err);
+      const errMsg = `❌ Command error: ${err?.message || "An unexpected error occurred."}`;
+      try {
+        if (interaction.deferred) {
+          await interaction.editReply({ content: errMsg });
+        } else if (!interaction.replied) {
+          await interaction.reply({ content: errMsg, ephemeral: true });
+        }
+      } catch {}
     });
     return;
   }

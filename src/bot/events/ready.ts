@@ -64,4 +64,9 @@ export async function onReady(client: Client) {
   } catch (err) {
     console.error("[Bot] Failed to sync guilds on ready:", err);
   }
+
+  // 4. Keep Supabase/PostgreSQL connection pool warm every 4 minutes to avoid cold query spikes
+  setInterval(() => {
+    prisma.$queryRaw`SELECT 1`.catch(() => null);
+  }, 4 * 60 * 1000);
 }

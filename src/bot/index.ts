@@ -22,6 +22,7 @@ export const botRuntimeStatus = {
 };
 
 function pushDebug(msg: string) {
+  if (msg.startsWith("Provided token:")) return;
   const safe = msg.replace(/Bot\s+[A-Za-z0-9._-]+/g, "Bot [REDACTED]");
   botRuntimeStatus.debugTail.push(`[${new Date().toISOString()}] ${safe}`);
   if (botRuntimeStatus.debugTail.length > 12) {
@@ -29,7 +30,25 @@ function pushDebug(msg: string) {
   }
 }
 
+let processGuardsRegistered = false;
+function registerProcessGuards() {
+  if (processGuardsRegistered) return;
+  processGuardsRegistered = true;
+
+  process.on("unhandledRejection", (reason: any) => {
+    const msg = reason?.message || String(reason);
+    botRuntimeStatus.lastError = `UnhandledRejection: ${msg.slice(0, 200)}`;
+    console.error("[Bot:Process] Unhandled Rejection:", reason);
+  });
+
+  process.on("uncaughtException", (err: Error) => {
+    botRuntimeStatus.lastError = `UncaughtException: ${err.message.slice(0, 200)}`;
+    console.error("[Bot:Process] Uncaught Exception:", err);
+  });
+}
+
 export async function startBot() {
+  registerProcessGuards();
   const rawToken = process.env.DISCORD_BOT_TOKEN || "";
   const token = rawToken.trim().replace(/^["']|["']$/g, "");
 
@@ -97,6 +116,7 @@ export async function startBot() {
 
   // Error and Reconnect handling
   client.on("error", (error) => {
+    botRuntimeStatus.lastError = `ClientError: ${error.message}`;
     console.error("[Bot] Discord client error encountered:", error.message);
   });
 
@@ -105,15 +125,23 @@ export async function startBot() {
   });
 
   client.on("shardDisconnect", (event, shardId) => {
+    botRuntimeStatus.discordConnected = false;
     console.warn(`[Bot] Shard ${shardId} disconnected with code ${event.code}. Discord.js will attempt reconnection...`);
   });
 
   client.on("shardReconnecting", (shardId) => {
+    botRuntimeStatus.discordConnected = false;
     console.log(`[Bot] Shard ${shardId} reconnecting to Discord Gateway...`);
   });
 
   client.on("shardResume", (shardId, replayedEvents) => {
+    botRuntimeStatus.discordConnected = true;
+    botRuntimeStatus.lastError = null;
     console.log(`[Bot] Shard ${shardId} resumed connection. Replayed ${replayedEvents} events.`);
+  });
+
+  client.on("guildDelete", () => {
+    botRuntimeStatus.guildCount = client.guilds.cache.size;
   });
 
   try {
@@ -123,6 +151,11 @@ export async function startBot() {
     botRuntimeStatus.discordConnected = false;
     botRuntimeStatus.lastError = error?.message || "Failed to log in to Discord";
     console.error("[Bot] Failed to log in with provided DISCORD_BOT_TOKEN:", error);
+    // Auto-retry login in 30 seconds on transient network or rate-limit errors
+    setTimeout(() => {
+      console.log("[Bot] Retrying Discord login...");
+      void startBot();
+    }, 30_000);
     return null;
   }
 }
