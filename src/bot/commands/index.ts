@@ -528,6 +528,20 @@ export const SLASH_COMMANDS_DATA = [
     .setName("autofix")
     .setDescription("Run a full diagnosis, remove duplicate commands, sync DB & permissions, and auto-fix issues")
     .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageGuild),
+
+  // 17. Assign a Role to Everyone in the Server
+  new SlashCommandBuilder()
+    .setName("memberrole")
+    .setDescription("Add a role to everyone in the server")
+    .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageRoles)
+    .addRoleOption((opt) =>
+      opt.setName("role").setDescription("The role to assign to all members").setRequired(true)
+    )
+    .addBooleanOption((opt) =>
+      opt
+        .setName("include_bots")
+        .setDescription("Also assign the role to bot accounts (default: false)")
+    ),
 ];
 
 /**
@@ -2197,6 +2211,46 @@ export async function handleSlashCommand(interaction: ChatInputCommandInteractio
 
     return interaction.editReply({ embeds: [embed] });
   }
+
+  // /memberrole (Assign a role to everyone in the server)
+  if (commandName === "memberrole") {
+    if (!guild || !guildId) {
+      return interaction.reply({ content: "Must be used in a server.", ephemeral: true });
+    }
+
+    const canManageRoles =
+      memberPermissions?.has(PermissionsBitField.Flags.ManageRoles) ||
+      memberPermissions?.has(PermissionsBitField.Flags.Administrator);
+
+    if (!canManageRoles) {
+      return interaction.reply({
+        content: "⛔ You need **Manage Roles** permissions to assign roles to all members.",
+        ephemeral: true,
+      });
+    }
+
+    await interaction.deferReply({ ephemeral: true });
+
+    const targetRole = interaction.options.getRole("role", true) as Role;
+    const includeBots = interaction.options.getBoolean("include_bots") ?? false;
+
+    const result = await assignRoleToAllMembers(guild, targetRole, {
+      includeBots,
+      onProgress: async (done, total) => {
+        await interaction
+          .editReply({
+            content: `⏳ Assigning <@&${targetRole.id}> to server members... (**${done}/${total}** processed)`,
+          })
+          .catch(() => null);
+      },
+    });
+
+    if (result.error) {
+      return interaction.editReply({ content: result.error });
+    }
+
+    return interaction.editReply({ content: "", embeds: [result.embed!] });
+  }
 }
 
 /**
@@ -2986,6 +3040,34 @@ export async function handleTextCommand(message: Message, prefix: string) {
     );
   }
 
+  if (command === "memberrole") {
+    const canManageRoles =
+      member?.permissions.has(PermissionsBitField.Flags.ManageRoles) ||
+      member?.permissions.has(PermissionsBitField.Flags.Administrator);
+
+    if (!canManageRoles || !guild) {
+      return message.reply("⛔ You need **Manage Roles** permissions to assign roles to all members.");
+    }
+
+    const roleArg = args.slice(1).join(" ").trim();
+    const mentionedRole = message.mentions.roles.first();
+    const targetRole =
+      mentionedRole ||
+      guild.roles.cache.get(roleArg) ||
+      guild.roles.cache.find((r) => r.name.toLowerCase() === roleArg.toLowerCase());
+
+    if (!targetRole) {
+      return message.reply(`❌ Role not found. Usage: \`${prefix}memberrole <@role | role name | role ID>\``);
+    }
+
+    const statusMsg = await message.reply(`⏳ Assigning <@&${targetRole.id}> to all server members...`);
+    const result = await assignRoleToAllMembers(guild, targetRole, { includeBots: false });
+    if (result.error) {
+      return statusMsg.edit(result.error);
+    }
+    return statusMsg.edit({ content: "", embeds: [result.embed!] });
+  }
+
   if (command === "dashboard") {
     return message.reply(`Manage Paradox in the web dashboard: ${appUrl}/dashboard/${guild?.id}`);
   }
@@ -3041,4 +3123,102 @@ export function buildMassRoleSummaryEmbed(
   }
 
   return embed;
+}
+
+async function assignRoleToAllMembers(
+  guild: any,
+  targetRole: Role,
+  options?: {
+    includeBots?: boolean;
+    onProgress?: (done: number, total: number) => Promise<void>;
+  }
+): Promise<{ error?: string; embed?: EmbedBuilder }> {
+  if (targetRole.id === guild.id) {
+    return { error: "❌ You cannot assign `@everyone`." };
+  }
+  if (targetRole.managed) {
+    return { error: `❌ <@&${targetRole.id}> is a managed/integration role and cannot be manually assigned.` };
+  }
+
+  const botMember = guild.members.me || (await guild.members.fetchMe().catch(() => null));
+  if (!botMember) {
+    return { error: "❌ Could not fetch Paradox's member record in this server." };
+  }
+  if (!botMember.permissions.has(PermissionsBitField.Flags.ManageRoles)) {
+    return { error: "❌ Paradox lacks the **Manage Roles** permission in this server." };
+  }
+  if (targetRole.position >= botMember.roles.highest.position) {
+    return {
+      error: `❌ Role hierarchy error: <@&${targetRole.id}> is positioned at or above Paradox's highest role (**${botMember.roles.highest.name}**). Drag Paradox's role above it in Server Settings → Roles.`,
+    };
+  }
+
+  const allMembers = await guild.members.fetch();
+  const includeBots = Boolean(options?.includeBots);
+
+  let alreadyHad = 0;
+  let skippedBots = 0;
+  const targets: GuildMember[] = [];
+
+  for (const [, m] of allMembers) {
+    if (!includeBots && m.user.bot) {
+      skippedBots++;
+      continue;
+    }
+    if (m.roles.cache.has(targetRole.id)) {
+      alreadyHad++;
+      continue;
+    }
+    targets.push(m);
+  }
+
+  if (targets.length === 0) {
+    const embed = new EmbedBuilder()
+      .setColor(0x57f287)
+      .setTitle("✅ Everyone Already Has This Role")
+      .setDescription(`All **${alreadyHad}** eligible member(s) in **${guild.name}** already have <@&${targetRole.id}>!`)
+      .addFields(
+        { name: "Already Assigned", value: `${alreadyHad}`, inline: true },
+        { name: "Skipped Bots", value: `${skippedBots}`, inline: true }
+      )
+      .setTimestamp();
+    return { embed };
+  }
+
+  let assigned = 0;
+  let failed = 0;
+
+  for (let i = 0; i < targets.length; i++) {
+    const m = targets[i];
+    try {
+      await m.roles.add(targetRole.id, "Mass memberrole assignment via Paradox");
+      assigned++;
+    } catch {
+      failed++;
+    }
+
+    if (options?.onProgress && (i + 1) % 15 === 0 && i + 1 < targets.length) {
+      await options.onProgress(i + 1, targets.length);
+    }
+
+    // Gentle spacing to respect Discord role update rate limits
+    if (i + 1 < targets.length) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+
+  const embed = new EmbedBuilder()
+    .setColor(failed > 0 && assigned === 0 ? 0xed4245 : 0x57f287)
+    .setTitle(`🎭 Member Role Assignment Complete`)
+    .setDescription(`Finished assigning <@&${targetRole.id}> in **${guild.name}**.`)
+    .addFields(
+      { name: "✅ Newly Assigned", value: `${assigned}`, inline: true },
+      { name: "⏭️ Already Had Role", value: `${alreadyHad}`, inline: true },
+      { name: "🤖 Skipped Bots", value: `${skippedBots}`, inline: true },
+      ...(failed > 0 ? [{ name: "❌ Failed", value: `${failed}`, inline: true }] : [])
+    )
+    .setFooter({ text: `Total members scanned: ${allMembers.size}` })
+    .setTimestamp();
+
+  return { embed };
 }
