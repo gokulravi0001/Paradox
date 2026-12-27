@@ -2233,7 +2233,7 @@ async function resolveMentionsToNames(text, guild) {
 }
 async function handleSlashCommand(interaction) {
   const { commandName, guildId, guild, client, memberPermissions } = interaction;
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://paradox00.netlify.app";
   const isManager = memberPermissions?.has(import_discord4.PermissionsBitField.Flags.ManageGuild) || memberPermissions?.has(import_discord4.PermissionsBitField.Flags.Administrator);
   if (commandName === "ping") {
     const ping = client.ws.ping;
@@ -3603,7 +3603,7 @@ async function handleTextCommand(message, prefix) {
   const guild = message.guild;
   const member = message.member;
   const isManager = member?.permissions.has(import_discord4.PermissionsBitField.Flags.ManageGuild) || member?.permissions.has(import_discord4.PermissionsBitField.Flags.Administrator);
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://paradox00.netlify.app";
   if (command === "ping") {
     const ping = message.client.ws.ping;
     return message.reply(`\u{1F3D3} Pong! WebSocket Latency: **${ping}ms**`);

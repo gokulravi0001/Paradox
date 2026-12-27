@@ -658,7 +658,7 @@ async function resolveMentionsToNames(text: string, guild: any): Promise<string>
  */
 export async function handleSlashCommand(interaction: ChatInputCommandInteraction | any) {
   const { commandName, guildId, guild, client, memberPermissions } = interaction;
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://paradox00.netlify.app";
 
   const isManager =
     memberPermissions?.has(PermissionsBitField.Flags.ManageGuild) ||
@@ -2499,7 +2499,7 @@ export async function handleTextCommand(message: Message, prefix: string) {
     member?.permissions.has(PermissionsBitField.Flags.ManageGuild) ||
     member?.permissions.has(PermissionsBitField.Flags.Administrator);
 
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://paradox00.netlify.app";
 
   if (command === "ping") {
     const ping = message.client.ws.ping;
