@@ -2162,6 +2162,21 @@ var SLASH_COMMANDS_DATA = [
     (opt) => opt.setName("role").setDescription("The role to assign to all members").setRequired(true)
   ).addBooleanOption(
     (opt) => opt.setName("include_bots").setDescription("Also assign the role to bot accounts (default: false)")
+  ),
+  // 18. Remove Nicknames from Everyone in the Server
+  new import_discord4.SlashCommandBuilder().setName("removenicks").setDescription("Remove server nicknames from everyone in the server").setDefaultMemberPermissions(import_discord4.PermissionsBitField.Flags.ManageNicknames).addBooleanOption(
+    (opt) => opt.setName("include_bots").setDescription("Also remove nicknames from bot accounts (default: false)")
+  ),
+  // 19. Add Prefix/Suffix Nickname to Everyone in the Server
+  new import_discord4.SlashCommandBuilder().setName("addnicks").setDescription("Add text before or after everyone's display name in the server").setDefaultMemberPermissions(import_discord4.PermissionsBitField.Flags.ManageNicknames).addStringOption(
+    (opt) => opt.setName("text").setDescription("Text to add (e.g. '[VIP] ' or ' | VIP')").setRequired(true).setMaxLength(20)
+  ).addStringOption(
+    (opt) => opt.setName("position").setDescription("Where to place the text relative to each member's display name").setRequired(true).addChoices(
+      { name: "Before display name (e.g. [VIP] John)", value: "BEFORE" },
+      { name: "After display name (e.g. John | VIP)", value: "AFTER" }
+    )
+  ).addBooleanOption(
+    (opt) => opt.setName("include_bots").setDescription("Also update nicknames for bot accounts (default: false)")
   )
 ];
 async function resolveMessageFromInput(channel, input) {
@@ -3442,6 +3457,143 @@ Use \`/roledeck\` or the Web Dashboard (${appUrl}/dashboard/${guildId}/reaction-
       return interaction.editReply({ content: result.error });
     }
     return interaction.editReply({ content: "", embeds: [result.embed] });
+  }
+  if (commandName === "removenicks") {
+    if (!guild || !guildId) {
+      return interaction.reply({ content: "Must be used in a server.", ephemeral: true });
+    }
+    const canManageNicks = memberPermissions?.has(import_discord4.PermissionsBitField.Flags.ManageNicknames) || memberPermissions?.has(import_discord4.PermissionsBitField.Flags.Administrator);
+    if (!canManageNicks) {
+      return interaction.reply({
+        content: "\u26D4 You need **Manage Nicknames** permissions to use `/removenicks`.",
+        ephemeral: true
+      });
+    }
+    await interaction.deferReply({ ephemeral: true });
+    const botMember = guild.members.me || await guild.members.fetchMe().catch(() => null);
+    if (!botMember || !botMember.permissions.has(import_discord4.PermissionsBitField.Flags.ManageNicknames)) {
+      return interaction.editReply({
+        content: "\u274C Paradox lacks the **Manage Nicknames** permission in this server."
+      });
+    }
+    const includeBots = interaction.options.getBoolean("include_bots") ?? false;
+    const allMembers = await guild.members.fetch();
+    const botHighest = botMember.roles.highest.position;
+    let alreadyClear = 0;
+    let skipped = 0;
+    const targets = [];
+    for (const [, m] of allMembers) {
+      if (!includeBots && m.user.bot) {
+        skipped++;
+        continue;
+      }
+      if (!m.nickname) {
+        alreadyClear++;
+        continue;
+      }
+      if (m.id === guild.ownerId || m.id !== botMember.id && m.roles.highest.position >= botHighest) {
+        skipped++;
+        continue;
+      }
+      targets.push(m);
+    }
+    let removed = 0;
+    let failed = 0;
+    for (let i = 0; i < targets.length; i++) {
+      try {
+        await targets[i].setNickname(null, "Mass /removenicks via Paradox");
+        removed++;
+      } catch {
+        failed++;
+      }
+      if ((i + 1) % 15 === 0 && i + 1 < targets.length) {
+        await interaction.editReply({ content: `\u23F3 Removing nicknames... (**${i + 1}/${targets.length}** processed)` }).catch(() => null);
+      }
+      if (i + 1 < targets.length) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+    const embed = new import_discord4.EmbedBuilder().setColor(failed > 0 && removed === 0 ? 15548997 : 5763719).setTitle("\u{1F9F9} Nicknames Removed").setDescription(`Finished resetting server nicknames in **${guild.name}**.`).addFields(
+      { name: "\u2705 Removed", value: `${removed}`, inline: true },
+      { name: "\u23ED\uFE0F Already Default", value: `${alreadyClear}`, inline: true },
+      { name: "\u{1F6E1}\uFE0F Skipped (Owner/Role/Bots)", value: `${skipped}`, inline: true },
+      ...failed > 0 ? [{ name: "\u274C Failed", value: `${failed}`, inline: true }] : []
+    ).setFooter({ text: `Total members scanned: ${allMembers.size}` }).setTimestamp();
+    return interaction.editReply({ content: "", embeds: [embed] });
+  }
+  if (commandName === "addnicks") {
+    if (!guild || !guildId) {
+      return interaction.reply({ content: "Must be used in a server.", ephemeral: true });
+    }
+    const canManageNicks = memberPermissions?.has(import_discord4.PermissionsBitField.Flags.ManageNicknames) || memberPermissions?.has(import_discord4.PermissionsBitField.Flags.Administrator);
+    if (!canManageNicks) {
+      return interaction.reply({
+        content: "\u26D4 You need **Manage Nicknames** permissions to use `/addnicks`.",
+        ephemeral: true
+      });
+    }
+    await interaction.deferReply({ ephemeral: true });
+    const botMember = guild.members.me || await guild.members.fetchMe().catch(() => null);
+    if (!botMember || !botMember.permissions.has(import_discord4.PermissionsBitField.Flags.ManageNicknames)) {
+      return interaction.editReply({
+        content: "\u274C Paradox lacks the **Manage Nicknames** permission in this server."
+      });
+    }
+    const tagText = interaction.options.getString("text", true);
+    const position = interaction.options.getString("position", true);
+    const includeBots = interaction.options.getBoolean("include_bots") ?? false;
+    const allMembers = await guild.members.fetch();
+    const botHighest = botMember.roles.highest.position;
+    let skipped = 0;
+    let alreadyApplied = 0;
+    const targets = [];
+    for (const [, m] of allMembers) {
+      if (!includeBots && m.user.bot) {
+        skipped++;
+        continue;
+      }
+      if (m.id === guild.ownerId || m.id !== botMember.id && m.roles.highest.position >= botHighest) {
+        skipped++;
+        continue;
+      }
+      const baseName = m.displayName || m.user.globalName || m.user.username;
+      if (position === "BEFORE" && baseName.startsWith(tagText) || position === "AFTER" && baseName.endsWith(tagText)) {
+        alreadyApplied++;
+        continue;
+      }
+      const rawNext = position === "BEFORE" ? `${tagText}${baseName}` : `${baseName}${tagText}`;
+      const nextNick = rawNext.slice(0, 32);
+      if (nextNick === m.nickname) {
+        alreadyApplied++;
+        continue;
+      }
+      targets.push({ member: m, nextNick });
+    }
+    let updated = 0;
+    let failed = 0;
+    for (let i = 0; i < targets.length; i++) {
+      try {
+        await targets[i].member.setNickname(targets[i].nextNick, "Mass /addnicks via Paradox");
+        updated++;
+      } catch {
+        failed++;
+      }
+      if ((i + 1) % 15 === 0 && i + 1 < targets.length) {
+        await interaction.editReply({ content: `\u23F3 Updating nicknames... (**${i + 1}/${targets.length}** processed)` }).catch(() => null);
+      }
+      if (i + 1 < targets.length) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+    const embed = new import_discord4.EmbedBuilder().setColor(failed > 0 && updated === 0 ? 15548997 : 5763719).setTitle("\u{1F3F7}\uFE0F Nicknames Updated").setDescription(
+      `Added \`${tagText}\` **${position === "BEFORE" ? "before" : "after"}** display names in **${guild.name}**.`
+    ).addFields(
+      { name: "\u2705 Updated", value: `${updated}`, inline: true },
+      { name: "\u23ED\uFE0F Already Applied", value: `${alreadyApplied}`, inline: true },
+      { name: "\u{1F6E1}\uFE0F Skipped (Owner/Role/Bots)", value: `${skipped}`, inline: true },
+      ...failed > 0 ? [{ name: "\u274C Failed", value: `${failed}`, inline: true }] : []
+    ).setFooter({ text: `Total members scanned: ${allMembers.size} \u2022 Max 32 chars` }).setTimestamp();
+    return interaction.editReply({ content: "", embeds: [embed] });
   }
 }
 async function handleTextCommand(message, prefix) {
